@@ -1,0 +1,41 @@
+{
+  "name": "whale-express",
+  "version": "0.1.0",
+  "private": true,
+  "description": "小鲸快递 · DeepSeek Harness 首次消息回执",
+  "type": "module",
+  "exports": {
+    ".": "./src/host.js",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "dsh": "0.3.0-rc.5"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-renderer"
+      ]
+    }
+  },
+  "files": [
+    "cordis.patch.yml",
+    "src/client.js",
+    "src/host.js",
+    "docs/acceptance-issue-2.md",
+    "docs/acceptance-issue-3.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc --project tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
