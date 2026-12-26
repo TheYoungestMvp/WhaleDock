@@ -1,6 +1,6 @@
 # 工单 #3 · 旧消息暂存能力实测
 
-DSH Web 0.3.0-rc.5 在 Workspace Write 权限下，原生停止与客户端重连保留了下一轮队列和本轮插话。使用可用模型在 PTC 长工具运行中补测后，手动发信仍会唤醒旧队列，旧信先进入执行步骤。这组环境采用 Q45 A 人工核对路径。已领取但尚未写入时的退回仍待验证。[SPEC](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1) · [工单 #3](https://github.com/TheYoungestMvp/DSH_Plugin/issues/3)
+DSH Web 0.3.0-rc.5 在 Workspace Write 权限下，原生停止与客户端重连保留了尚未领取的队列。停止已领取且尚未写入的消息时，`step/start` 前中断的批次按原标识退回，重连后仍在。`step/start` 后、写入前中断的批次没有退回，重连后也未恢复。长工具补测还确认手动发信会唤醒旧队列。这组环境采用 Q45 A 人工核对路径。[SPEC](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1) · [工单 #3](https://github.com/TheYoungestMvp/DSH_Plugin/issues/3)
 
 ## 2026-12-26 · 实测环境
 
@@ -63,10 +63,40 @@ DSH Web 0.3.0-rc.5 在 Workspace Write 权限下，原生停止与客户端重�
 | `17fa7f00e063` | PTC | 4 / 6 / 9 | 19，`aborted` |
 | `bff420c8c177` | PTC | 4 / 6 / 9 | 19，`aborted` |
 
-这些记录可区分领取、写入与前台停止。未捕获停在领取和写入之间的样本，因此该窗口的退回结果仍待实测。宿主文档也把领取、异步准备与用户消息写入列为独立步骤。[DSH 执行循环](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/agent-loop/README.md#turn-and-step-flow)
+这四次原生操作未捕获领取与写入之间的窗口。下面在独立的真实 DSH 实例中延长了该窗口，再由原生输入框和停止按钮复测。[DSH 执行循环](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/agent-loop/README.md#turn-and-step-flow)
+
+## 2026-12-27 · 领取后、写入前的停止和重连
+
+在独立的官方 DSH Web `0.3.0-rc.5` 配置中运行，使用 Windows、Node `24.23.0`、Chrome `145.0.7632.160`、Standard、宿主所有者、Workspace Write / Ask。隔离配置通过 `--patch` 加载临时等待钩子。`agent/pre-step` 或 `agent/request` 进入指定轮次时，钩子等待最多 90 秒，并监听真实轮次的 `AbortSignal`。等待正常结束时沿用宿主的 `next()` 结果。钩子只延长等待，队列领取、停止、持久化和客户端重连均由宿主实现。界面选定 `DeepSeek-V4.1-Flash`，持久日志确认两组观察均在模型调用前结束。
+
+### 步骤开始前
+
+1. 会话 `1ef74f78ebe4` 从原生输入框发送 BASE。在 `agent/pre-step` 等待期间，按 Enter 发出两条下一轮消息 Q1、Q2，再按 Ctrl+Enter 发出本轮插话 S3。四次提交 RPC 均返回 HTTP 200 和 `accepted: true`。日志序号 5 记录 BASE 已被领取，序号 6–8 记录 Q1、Q2、S3 入队。
+2. 点击原生停止。停止 RPC 返回 HTTP 200 和 `accepted: true`，宿主在序号 9 将 BASE 放回下一轮队首，随后在序号 10 记录 `turn/end` 为 `aborted`，原因为 `user`。浏览器离线、恢复后刷新，下一轮队列仍为 BASE、Q1、Q2。此时 S3 仍在 `next-step`。
+3. 手动发送一次 NEW。它在序号 11 排入下一轮队尾并唤醒第 2 轮。序号 13、14 分别领取 S3、BASE，已领取批次停在 `agent/pre-step`。此时下一轮仍排着 Q1、Q2、NEW，本轮插话队列已空。
+4. 再次点击原生停止。停止 RPC 返回 HTTP 200 和 `accepted: true`。序号 15 将 S3、BASE 按领取顺序一起放回 `next-turn` 的索引 0，序号 16 确认第 2 轮终止。两轮均没有 `step/start` 或对应的 `user/message` 写入。
+5. 浏览器离线、恢复后刷新同一会话。原生队列仍依次显示 S3、BASE、Q1、Q2、NEW。重新读取持久记录后，两条退回消息的 `message.id`、`source.rpcId` 与原始入队时一致，每条只出现一次，重连没有新提交。
+
+| 消息 | 消息标识 / 提交标识 | 原入队 | 第 2 轮领取 | 退回及位置 |
+| --- | --- | --- | --- | --- |
+| S3 | `8bc121e7720b` / `cd89b4692d93` | 8，`next-step` 索引 0 | 13 | 15，`next-turn` 索引 0 |
+| BASE | `e9b04908775b` / `422066174959` | 3，`next-turn` 索引 0 | 14 | 15，`next-turn` 索引 1 |
+
+### 步骤开始后、写入前
+
+1. 在独立会话 `eeed59d04540` 重复首轮操作。BASE 第一次在序号 5 被领取，停止后于序号 9 按原标识退回，序号 10 确认前台终止。重连后 BASE、Q1、Q2 仍在下一轮队列，S3 仍待插话。
+2. 手动发送一次 NEW，它在序号 11 加入下一轮队尾。第 2 轮在序号 13、14 领取 S3、BASE，并在序号 15 记录 `step/start`。等待钩子此时位于原生 `agent/request`，持久日志尚无对应的 `user/message`。
+3. 点击原生停止。RPC 返回 HTTP 200 和 `accepted: true`。序号 16 的 `step/end` 和序号 17 的 `turn/end`（`aborted`，`user`）确认结束。S3、BASE 的退回记录和用户消息写入记录均为零。
+4. 浏览器离线、恢复后刷新。原生队列只显示 Q1、Q2、NEW，原有顺序和标识均保留。S3、BASE 在两个队列和用户消息写入记录中均无匹配项，重连没有新提交。
+
+| 消息 | 消息标识 / 提交标识 | 原入队 | 第 2 轮领取 | 停止、重连后 |
+| --- | --- | --- | --- | --- |
+| S3 | `474b0269dfd6` / `8c663d6ccc98` | 8，`next-step` 索引 0 | 13 | 无对应队列项或用户消息 |
+| BASE | `6d9d7e736a37` / `f6c74fcb87cd` | 3，`next-turn` 索引 0 | 14 | 无对应队列项或用户消息 |
 
 ## 能力判断
 
 - 原生 Stop 保留队列，下一次发送允许旧消息继续进入执行步骤。上游同版本的 Stop 使用 `keepInbox: true`，公开队列变更是单条 `edit`、`remove` 和 `steer`。本次可验证的原生操作没有提供冻结两条队列、保留次序并等待手动恢复的能力证据。[DSH 会话命令](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/api/session-controller/src/commands.ts#L453-L549)
 - 这组环境使用 Q45 A 时，先保留紧急稿，请求停止并让用户核对原队列。提示「旧消息仍可能继续执行」。只在用户明确确认后提交新信，停止和新信的状态分别依据实际记录更新。
-- 长工具中的停止、重连和旧队列唤醒已复验。待验证的项目包括已领取但尚未写入时的原标识退回、可靠隔离和手动恢复、其他 DSH 版本及非所有者权限。当前没有通过 T10 的能力证据。T11 的插件端紧急稿、显式确认与重发去重由 V0.3 集成后验收。
+- 步骤开始前，已领取批次按原标识退回下一轮队首，且保留到重连后。步骤开始后，消息仍可能因停止未写入，同时不在队列里。小鲸快递应在找到相同标识的实际写入记录后确认送达，在找到退回记录后恢复等待。该步骤分界与同版本宿主的收件箱投影相符。[DSH 收件箱实现](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/agent-loop/src/inbox.ts#L956-L1109)
+- 自动隔离并手动恢复、其他 DSH 版本及非所有者权限仍待验证。当前没有通过 T10 的能力证据。T11 的插件端紧急稿、显式确认与重发去重由 V0.3 集成后验收。
