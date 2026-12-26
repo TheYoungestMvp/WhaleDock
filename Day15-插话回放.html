@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Day 15 · 插话回放 | DeepSeek Harness</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#e9ebe9;color:#192928;font:16px/1.65 "Microsoft YaHei","PingFang SC",sans-serif}
+main{display:grid;grid-template-columns:minmax(330px,590px) minmax(320px,400px);width:min(1120px,100%);align-items:center;gap:clamp(24px,5vw,76px);padding:36px 28px;margin:auto;min-height:100vh}
+figure{margin:0;box-shadow:0 16px 55px #15252119}svg{display:block;width:100%;height:auto}
+h1{font-size:clamp(26px,2.6vw,36px);margin:0;letter-spacing:-.035em}p{margin:10px 0 20px}
+fieldset{padding:0;border:0;margin:18px 0;min-width:0}legend,label{display:block;font-size:14px;margin-bottom:8px;color:#485651;font-weight:600}
+.row{display:flex;gap:6px}button{color:inherit;font:inherit;font-weight:600;border:1px solid #bdc6c1;cursor:pointer;border-radius:9px;background:#f7f9f6;padding:11px 14px;flex:1}
+button:hover{border-color:#1539ba}button[aria-pressed=true],#play{color:white;background:#1c42be;border-color:#1c42be}
+button:focus-visible,input:focus-visible{outline:3px solid #d8712c;outline-offset:3px}
+.row button{font-size:14px;padding:11px 4px}label{display:flex;justify-content:space-between}
+input{width:100%;accent-color:#1c42be;margin:0 0 12px;cursor:pointer}output{font:600 15px monospace}
+#save{width:100%;margin:12px 0 6px;background:#1c2926;color:white}small{display:block;font-size:13px;color:#52625f}
+.eyebrow{letter-spacing:.12em;font:bold 12px monospace;color:#1c42be;margin:0 0 16px}
+@media(max-width:760px){main{grid-template-columns:1fr;width:min(570px,100%);padding:15px;gap:20px}section{padding:0 4px 20px}h1{font-size:24px}.eyebrow{display:none}p{font-size:14px;margin:5px 0}fieldset{margin:10px 0}}
+@media print{body{background:white}section{display:none}main{display:block;padding:0}figure{box-shadow:none}}
+</style>
+<main>
+  <figure id="poster" aria-label="插话等待时间与工具记录对照图"></figure>
+  <section>
+    <div class="eyebrow">DEEPSEEK HARNESS / PLUGIN DEVELOPMENT</div>
+    <h1>两条插话，几时收到？</h1>
+    <p>先点「从头播放」，看同样两句话怎样进入不同步骤。拖动时间轴，可以停在想讲解的那一秒。</p>
+    <fieldset>
+      <legend>切换模拟场景</legend>
+      <div class="row" id="modes">
+        <button aria-pressed="true">一起进入</button>
+        <button aria-pressed="false">分开进入</button>
+        <button aria-pressed="false">记录缺失</button>
+      </div>
+    </fieldset>
+    <label for="clock">回放进度 <output id="time">14.0 / 14.0 s</output></label>
+    <input id="clock" type="range" value="140" min="0" max="140" step="1">
+    <div class="row"><button id="play">从头播放</button><button id="second">跳到第二句</button><button id="end">看结果</button></div>
+    <button id="save">保存当前画面 · PNG</button>
+    <small id="notice" role="status">1080 × 1440，适合 3∶4 图文。仅使用内置模拟事件，未连接 DSH，不读取本地会话。</small>
+  </section>
+</main>
+<script>
+const byId=id=>document.getElementById(id);
+const clock=byId('clock'), play=byId('play'), buttons=[...byId('modes').children];
+const ink='#172423',blue='#2045c2',muted='#526662',paper='#faf9f3',orange='#a4491d';
+let mode=0, timer=0;
+function txt(x,y,str,size=30,color=ink,bold=500,anchor='start'){
+  return '<text x="'+x+'" y="'+y+'" fill="'+color+'" font-size="'+size+'" font-weight="'+bold+'" text-anchor="'+anchor+'">'+str+'</text>'
+}
+function line(x,y,x2,y2,stroke,w=2,extra=''){
+  return '<line x1="'+x+'" y1="'+y+'" x2="'+x2+'" y2="'+y2+'" stroke="'+stroke+'" stroke-width="'+w+'" '+extra+'/>'
+}
+function rect(x,y,w,h,fill,r=0){
+  return '<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="'+r+'" fill="'+fill+'"/>'
+}
+// 示意数据。单位为秒。真实插件应按会话事件的 seq 排序，并用 time 的毫秒差计时。
+function frame(t,m){
+  const A=m===1?6:14, B=m===2?Infinity:14, toolEnd=A-0.1
+  const x=v=>92+v*64, end=t>=14
+  const label=(n,dest,step)=> t<n?'尚未发送':t>=dest?'等了 '+(dest-n)+' 秒 · 第 '+step+' 步':end?'记录不足 · 未确认':t===n?'刚刚入队':'已等 '+(t-n).toFixed(1)+' 秒'
+  const rows=[
+    ['01','先别改，先给我看提纲。',2,A,7],
+    ['02','收到没？',10,B,m===1?8:7]
+  ]
+  let svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1440" width="1080" height="1440" role="img" aria-label="模拟两次插话的等待时间" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">'+rect(0,0,1080,1440,paper)
+  svg+=rect(72,66,24,24,blue)+txt(113,89,'DEEPSEEK HARNESS    /    DAY 15',29,blue,750)+txt(1008,89,'插件原型  ·  模拟数据',28,muted,600,'end')+line(72,121,1008,121,'#c9cfca')
+  svg+=txt(68,232,'我说了「先别改」',82,ink,800)+txt(68,336,'AI 什么时候收到？',82,blue,800)
+  svg+=txt(74,406,'插话回放     /     从消息入队，到写入会话步骤',32,muted,500)
+  svg+=rect(72,453,936,118,'#ebeee9',18)+txt(100,504,'第 6 步   ·   读取文稿',34,ink,700)+txt(100,548,'第 0 秒已有工具调用记录',26,muted)
+  svg+=txt(980,527,t<toolEnd?'等待工具结果':toolEnd.toFixed(1)+' 秒时返回结果',31,ink,650,'end')
+  for(const sec of [0,2,6,10,14]){
+    svg+=line(x(sec),655,x(sec),1022,'#d8ded9',2,'stroke-dasharray="7 7"')+txt(x(sec),633,sec+'s',27,muted,600,'middle')
+  }
+  for(const [i,[no,body,at,done,step]] of rows.entries()){
+    const y=686+i*180, shade=t<at?'#87918f':end&&done===Infinity?orange:blue
+    svg+=rect(72,y,936,69,paper)+txt(82,y+45,no,29,shade,700)+txt(143,y+45,body,34,t<at?muted:ink,600)
+    svg+=txt(1000,y+45,label(at,done,step),31,shade,700,'end')
+    svg+=rect(x(at),y+79,x(14)-x(at),32,'#e4e9e9',6)
+    if(t>=at){
+      const stop=Math.min(t,done)
+      svg+=rect(x(at),y+79,x(stop)-x(at),32,shade,6)
+      svg+='<circle cx="'+x(at)+'" cy="'+(y+95)+'" r="10" fill="'+shade+'"/>'
+      if(t>=done)svg+=line(x(done),y+72,x(done),y+118,ink,6)
+    }
+  }
+  if(!end)svg+=line(x(t),652,x(t),1020,orange,3,'stroke-dasharray="7 9"')
+  let result,reason
+  if(end){
+    result=['两句话一起进入第 7 步。','两句话分别进入第 7、8 步。','第二句有没有进去？还不能确定。'][m]
+    reason=['你问「收到没」时，第一句还在等。','你问「收到没」前，第一句已经进入第 7 步。','缺少第二句进入步骤的记录，先别急着重发。'][m]
+  }else if(t<2){result='任务进行中。';reason='第 2 秒，你会补充第一条要求。'}
+  else if(m===1&&t>=6){result='第一句已进入第 7 步。';reason=t<10?'第 10 秒，你会发出第二句。':'第二句还在等下一步。'}
+  else{result=t<10?'第一句已入队。':'两句都在等。';reason='会话日志里还没有这次插话进入步骤的记录。'}
+  svg+=rect(72,1061,936,205,ink,22)+txt(107,1116,'回放  /  '+t.toFixed(1)+' s',27,'#b7cdff',600)+txt(107,1181,result,46,'#ffffff',700)+txt(108,1231,reason,30,'#d9e2e1')
+  svg+=txt(74,1336,'这里的「收到」只指消息被写入步骤。',31,ink,650)+txt(74,1384,'模型是否理解、是否照做，还要看后续结果。',28,muted)
+  return svg+'</svg>'
+}
+function draw(){
+  const t=clock.valueAsNumber/10
+  byId('time').textContent=t.toFixed(1)+' / 14.0 s'
+  byId('poster').innerHTML=frame(t,mode)
+  play.textContent=timer?'暂停':t>=14?'从头播放':t===0?'播放':'继续'
+}
+function jump(t){clearInterval(timer);timer=0;clock.value=t;draw()}
+buttons.forEach((b,i)=>b.onclick=()=>{mode=i;buttons.forEach((el,k)=>el.setAttribute('aria-pressed',String(k===mode)));jump(140)})
+clock.oninput=()=>jump(clock.value)
+byId('second').onclick=()=>jump(100)
+byId('end').onclick=()=>jump(140)
+play.onclick=()=>{
+  if(timer){jump(clock.value);return}
+  if(clock.valueAsNumber>=140)clock.value=0
+  const start=performance.now()-clock.valueAsNumber*100
+  timer=setInterval(()=>{const n=Math.floor((performance.now()-start)/100);if(n>=140)jump(140);else{clock.value=n;draw()}},100)
+  draw()
+}
+byId('save').onclick=async()=>{
+  jump(clock.value)
+  const img=new Image(),canvas=document.createElement('canvas'),notice=byId('notice')
+  const name='Day15-'+buttons[mode].textContent+'-'+clock.value+'ds.png'
+  try{
+    img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(byId('poster').innerHTML)
+    await img.decode()
+    canvas.width=1080;canvas.height=1440;canvas.getContext('2d').drawImage(img,0,0)
+    const link=document.createElement('a');link.download=name;link.href=canvas.toDataURL('image/png')
+    link.click();notice.textContent='已生成 '+name+'，请查看浏览器下载记录。'
+  }catch{notice.textContent='当前浏览器无法导出，可用 Chrome 或 Edge 重新打开本页。'}
+}
+draw()
+</script>
+</html>
