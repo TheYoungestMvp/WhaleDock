@@ -27,6 +27,7 @@ interface EffectScope {
 export interface SessionBinding {
   readonly ctx: EffectScope;
   readonly session: Observable<SessionSnapshot>;
+  readonly eventSource: Observable<{ readonly entries: readonly { readonly event: Pick<SessionEvent, 'type' | 'seq' | 'time'> }[] }>;
 }
 
 export interface ModelFailure {
@@ -118,7 +119,11 @@ export interface ClientContext extends EffectScope {
 }
 
 interface ReactExports {
+  useState<T>(initial: T): [T, (value: T) => void];
   createElement<Props>(type: string | ((props: Props) => unknown), props: Props | null, ...children: unknown[]): unknown;
+  useEffect(effect: () => (() => void) | undefined, dependencies: readonly unknown[]): void;
+  useLayoutEffect(effect: () => (() => void) | undefined, dependencies: readonly unknown[]): void;
+  useRef<T>(initial: T): { current: T };
   useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
 }
 
