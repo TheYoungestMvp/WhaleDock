@@ -73,6 +73,7 @@ export interface SessionEvent {
     readonly turn?: number;
     readonly step?: number;
     readonly source?: InboxMessage['source'];
+    readonly content?: InboxMessage['content'];
     readonly target?: InboxTarget;
     readonly start?: number;
     readonly removedCount?: number;

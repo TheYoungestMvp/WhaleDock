@@ -513,11 +513,16 @@ window.__ModuleLoader__.load({
 
     /** @typedef {import('./dsh-contract').InboxTarget} InboxTarget */
     /** @typedef {import('./dsh-contract').InboxMessage} InboxMessage */
-    /** @typedef {{ turn: number, step: number, time: number }} Delivery */
-    /** @typedef {{ message: InboxMessage, target: InboxTarget, tracked: boolean, acceptedAt?: number, delivery?: Delivery, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
-    /** @typedef {{ id: string, requestId?: string, target: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', observedAt?: number, waitMs?: number, delivery?: Delivery, responseConfirmed?: boolean, actions?: string }} Letter */
+    /** @typedef {{ turn: number, step: number }} StepLocation */
+    /** @typedef {{ seq: number, time: number }} EventPosition */
+    /** @typedef {StepLocation & EventPosition} Postmark */
+    /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, postmark?: Postmark, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
+    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, actions?: string }} Letter */
 
     const inboxTargets = /** @type {const} */ (['next-step', 'next-turn']);
+
+    /** @param {StepLocation} location */
+    const stepKey = ({ turn, step }) => `${turn}:${step}`;
 
     /** @param {InboxMessage} message */
     function preview(message) {
@@ -536,13 +541,16 @@ window.__ModuleLoader__.load({
       const claims = new Set();
       /** @type {Set<string>} */
       const respondedSteps = new Set();
-      let turnOpen = false;
-      /** @type {{ turn: number, step: number } | undefined} */
+      /** @type {Set<string>} */
+      const inheritedIds = new Set();
+      let inheritedThrough = -1;
+      /** @type {StepLocation | undefined} */
       let step;
 
       return {
         records,
         respondedSteps,
+        get inheritedThrough() { return inheritedThrough; },
         /** @param {import('./dsh-contract').Inbox} projection */
         seedPending(projection) {
           // Ignore a projection update that disagrees with already observed splices.
@@ -552,14 +560,14 @@ window.__ModuleLoader__.load({
             queues[target] = projection[target].map(message => message.id);
             for (const message of projection[target]) {
               if (message.source.kind !== 'user' || records.has(message.id)) continue;
-              records.set(message.id, { message, target, tracked: true, status: 'queued' });
+              records.set(message.id, { message, target, status: 'queued' });
             }
           }
           return true;
         },
         /** @param {SessionEvent} event @returns {boolean} whether letter evidence changed */
         append(event) {
-          const { type, time, data } = event;
+          const { type, seq, time, data } = event;
           if (type === 'agent/inbox/spliced' && data.target !== undefined && data.start !== undefined) {
             const { target, start, removedCount = 0, inserted = [] } = data;
             const queue = queues[target];
@@ -576,10 +584,11 @@ window.__ModuleLoader__.load({
             for (const message of inserted) {
               if (message.source.kind !== 'user') continue;
               const previous = records.get(message.id);
+              if (previous?.postmark !== undefined) continue;
               records.set(message.id, {
                 message, target, status: 'queued',
-                tracked: previous?.tracked || target === 'next-step' || turnOpen || start > 0,
-                acceptedAt: previous === undefined && complete && Number.isSafeInteger(time) ? time : previous?.acceptedAt,
+                admission: previous === undefined && complete && !inheritedIds.has(message.id)
+                  ? { seq, time } : previous?.admission,
               });
               claims.delete(message.id);
             }
@@ -587,22 +596,19 @@ window.__ModuleLoader__.load({
           }
           if (type === 'session/end-seed' && data.inherited === true) {
             // A fork may inherit queue items, but the parent's receipts stay in the parent.
+            for (const id of records.keys()) inheritedIds.add(id);
             records.clear();
             claims.clear();
             respondedSteps.clear();
-            turnOpen = false;
+            inheritedThrough = seq;
             step = undefined;
-            complete = false;
           } else if (type === 'turn/start') {
-            turnOpen = true;
             step = undefined;
           } else if (type === 'step/start' && data.turn !== undefined && data.step !== undefined) {
-            turnOpen = true;
             step = { turn: data.turn, step: data.step };
           } else if (type === 'step/end') {
             step = undefined;
           } else if (type === 'turn/end') {
-            turnOpen = false;
             step = undefined;
             for (const id of claims) {
               const row = records.get(id);
@@ -612,18 +618,25 @@ window.__ModuleLoader__.load({
             claims.clear();
             return changed;
           } else if (type === 'user/message' && event.surfaceOp === 'append' && data.id !== undefined) {
+            if (data.source?.kind !== 'user') return false;
             const previous = records.get(data.id) ?? known.get(data.id);
-            if (previous === undefined || data.source?.kind !== 'user') return false;
-            if (previous.delivery !== undefined) return false;
-            const row = { ...previous };
-            row.status = step === undefined ? 'unknown' : 'delivered';
-            if (step !== undefined) row.delivery = { ...step, time };
-            records.set(data.id, row);
+            const requestId = previous?.message.source.rpcId;
+            if (requestId !== undefined && data.source.rpcId !== undefined && requestId !== data.source.rpcId) return false;
+            if ((previous?.postmark?.seq ?? -1) > inheritedThrough || seq <= inheritedThrough) return false;
+            // The write itself identifies the message when the first enqueue is outside the visible window.
+            const message = data.content === undefined && previous !== undefined ? previous.message
+              : { id: data.id, source: data.source, content: data.content ?? [] };
+            records.set(data.id, {
+              ...previous,
+              message,
+              status: step === undefined ? 'unknown' : 'delivered',
+              postmark: step === undefined ? undefined : { ...step, seq, time },
+            });
             claims.delete(data.id);
             return true;
           } else if ((type === 'assistant/attempt' || (type === 'assistant/message' && event.surfaceOp === 'append'))
             && data.turn !== undefined && data.step !== undefined) {
-            const key = `${data.turn}:${data.step}`;
+            const key = stepKey({ turn: data.turn, step: data.step });
             if (!respondedSteps.has(key) && settledTiming(event).responseAt !== undefined) {
               respondedSteps.add(key);
               return true;
@@ -661,9 +674,7 @@ window.__ModuleLoader__.load({
         if (needsQueueBaseline && current && projection !== undefined) {
           needsQueueBaseline = !fold.seedPending(projection);
         }
-        for (const echo of pendingSubmissions) {
-          if (echo.placement !== 'transcript') acceptedEchoes.set(echo.requestId, echo);
-        }
+        for (const echo of pendingSubmissions) acceptedEchoes.set(echo.requestId, echo);
         /** @type {Map<string, { message: InboxMessage, target: InboxTarget }>} */
         const pending = new Map();
         for (const target of inboxTargets) {
@@ -672,15 +683,21 @@ window.__ModuleLoader__.load({
           }
         }
 
+        for (const [id, record] of known) {
+          if (record.postmark !== undefined && record.postmark.seq <= fold.inheritedThrough) {
+            known.delete(id);
+            confirmedResponses.delete(id);
+          }
+        }
         for (const [id, row] of fold.records) {
           const earlier = known.get(id);
-          const rpcId = row.message.source.rpcId;
-          if (!row.tracked && earlier === undefined && (rpcId === undefined || !acceptedEchoes.has(rpcId))) continue;
-          if (earlier?.delivery !== undefined && row.delivery === undefined) continue;
-          known.set(id, { ...row, acceptedAt: row.acceptedAt ?? earlier?.acceptedAt });
+          const oldAdmission = earlier?.admission;
+          const admission = oldAdmission !== undefined && oldAdmission.seq > fold.inheritedThrough
+            && (row.admission === undefined || oldAdmission.seq <= row.admission.seq) ? oldAdmission : row.admission;
+          known.set(id, { ...(earlier?.postmark !== undefined ? earlier : row), admission });
         }
         for (const [id, pendingRow] of pending) {
-          if (!known.has(id) && !fold.records.has(id)) known.set(id, { ...pendingRow, tracked: true, status: 'queued' });
+          if (!known.has(id) && !fold.records.has(id)) known.set(id, { ...pendingRow, status: 'queued' });
         }
 
         const now = performance.now();
@@ -688,8 +705,8 @@ window.__ModuleLoader__.load({
         const next = [];
         for (const [id, record] of known) {
           const pendingRow = pending.get(id);
-          const { acceptedAt, delivery } = record;
-          const terminal = delivery !== undefined || record.status === 'canceled';
+          const { admission, postmark } = record;
+          const terminal = postmark !== undefined || record.status === 'canceled';
           const claimed = fold.records.get(id)?.status === 'claimed';
           const status = terminal ? record.status : !current ? 'unknown'
             : claimed ? (pendingRow === undefined ? 'claimed' : 'unknown')
@@ -702,21 +719,23 @@ window.__ModuleLoader__.load({
           const mutable = !subagent || subagent.address.mode === 'continuable';
           const editable = message.content.every(block => block.type === 'text');
           const actions = status !== 'queued' ? undefined : target === 'next-step' ? '可在聊天中查看待投递插话'
-            : !mutable ? '可在 DSH 原生队列中查看'
+            : target !== 'next-turn' || !mutable ? '可在 DSH 原生队列中查看'
             : `DSH 原生队列可${editable ? '编辑、' : ''}撤回${running ? '、改为本轮插话' : ''}`;
-          if (delivery !== undefined && fold.respondedSteps.has(`${delivery.turn}:${delivery.step}`)) confirmedResponses.add(id);
+          if (postmark !== undefined && fold.respondedSteps.has(stepKey(postmark))) confirmedResponses.add(id);
           next.push({
-            id, requestId, target, status, delivery, actions, text: preview(message),
+            id, requestId, target, status, postmark, actions, text: preview(message),
             responseConfirmed: confirmedResponses.has(id),
             observedAt: observed.get(id),
-            waitMs: delivery !== undefined && acceptedAt !== undefined && Number.isSafeInteger(delivery.time)
-              && delivery.time >= acceptedAt ? delivery.time - acceptedAt : undefined,
+            waitMs: postmark !== undefined && admission !== undefined && admission.seq < postmark.seq
+              && Number.isSafeInteger(admission.time) && Number.isSafeInteger(postmark.time)
+              && postmark.time >= admission.time ? postmark.time - admission.time : undefined,
           });
         }
         for (const echo of acceptedEchoes.values()) {
           next.push({
             id: echo.requestId, requestId: echo.requestId, text: echo.text || '消息',
-            target: echo.placement === 'queued' ? 'next-turn' : 'next-step', status: 'accepted',
+            target: echo.placement === 'queued' ? 'next-turn' : echo.placement === 'steering' ? 'next-step' : undefined,
+            status: 'accepted',
           });
         }
         if (JSON.stringify(next) === JSON.stringify(letters)) return;
@@ -771,9 +790,54 @@ window.__ModuleLoader__.load({
     }
 
     const letterStatus = {
-      accepted: 'DSH 已接收，等待收件箱确认', queued: '等待领取', claimed: '已领取，等待写入',
+      accepted: 'DSH 已接收，等待收件箱确认', queued: 'DSH 已接收，等待领取', claimed: '已领取，等待写入',
       canceled: '已从队列撤回', delivered: '已写入', unknown: '当前状态待核实',
     };
+
+    /** @param {StepLocation} location */
+    const stepLabel = ({ turn, step }) => `第 ${turn} 轮第 ${step} 步`;
+
+    /** @param {Letter[]} letters */
+    function groupLetters(letters) {
+      /** @type {Map<string, Letter[]>} */
+      const byStep = new Map();
+      /** @type {Letter[][]} */
+      const groups = [];
+      for (const letter of letters) {
+        const key = letter.postmark === undefined ? undefined : stepKey(letter.postmark);
+        const batch = key === undefined ? undefined : byStep.get(key);
+        if (batch !== undefined) {
+          batch.push(letter);
+        } else {
+          const newGroup = [letter];
+          groups.push(newGroup);
+          if (key !== undefined) byStep.set(key, newGroup);
+        }
+      }
+      return groups;
+    }
+
+    /** @param {Letter} letter @param {number} now */
+    function renderLetter(letter, now) {
+      const { id, target, text, status, postmark, responseConfirmed, observedAt, waitMs, requestId, actions } = letter;
+      const active = status === 'queued' || status === 'claimed';
+      const wait = waitMs !== undefined ? `入队至写入 ${waitMs} ms`
+        : active && observedAt !== undefined ? `距本页首次观察约 ${Math.floor(Math.max(0, now - observedAt) / 1000)} 秒` : '等待时间未知';
+      const destination = target === undefined ? undefined : target === 'next-step' ? '本轮下一步' : '下一轮';
+      return createElement('li', {
+        key: `letter:${id}`, 'data-whale-letter': id, 'data-whale-request': requestId,
+        'data-whale-target': target, 'data-whale-status': status, 'data-whale-wait-ms': waitMs,
+        style: { paddingBlock: '0.25rem' },
+      }, createElement('div', {
+        title: text, style: { textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' },
+      }, text), createElement('div', null,
+        destination === undefined ? null : `${destination} · `,
+        postmark === undefined ? letterStatus[status]
+          : createElement('strong', { 'data-whale-postmark': true }, `邮戳 · 已写入${stepLabel(postmark)}`),
+        ` · ${wait}`),
+      postmark === undefined ? null : createElement('div', null, responseConfirmed ? '该步模型服务已响应' : '该步模型回音待确认'),
+      actions === undefined ? null : createElement('div', null, actions));
+    }
 
     /** @param {{ letters: Letter[] }} props */
     function LetterList({ letters }) {
@@ -794,25 +858,16 @@ window.__ModuleLoader__.load({
           event.preventDefault();
           setOpen(!open);
         },
-      }, `待发消息追踪（${letters.length}）`),
+      }, `消息追踪与送达回执（${letters.length}）`),
       createElement('ol', { style: { maxHeight: '11rem', overflowY: 'auto', margin: '0.35rem 0', paddingInlineStart: '1.6rem' } },
-        ...letters.map(letter => {
-          const { id, target, text, status, delivery, responseConfirmed, observedAt, waitMs, requestId, actions } = letter;
-          const active = status === 'queued' || status === 'claimed';
-          const wait = waitMs !== undefined ? `入队至写入 ${waitMs} ms`
-            : active && observedAt !== undefined ? `距本页首次观察约 ${Math.floor(Math.max(0, now - observedAt) / 1000)} 秒` : '等待时间未知';
-          const destination = target === 'next-step' ? '本轮下一步' : '下一轮';
+        ...groupLetters(letters).map(group => {
+          const [first] = group;
+          if (group.length === 1 || first.postmark === undefined) return renderLetter(first, now);
+          const key = stepKey(first.postmark);
           return createElement('li', {
-            key: id, 'data-whale-letter': id, 'data-whale-request': requestId,
-            'data-whale-target': target, 'data-whale-status': status, 'data-whale-wait-ms': waitMs,
-            style: { paddingBlock: '0.25rem' },
-          }, createElement('div', {
-            title: text, style: { textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' },
-          }, text), createElement('div', null,
-            `${status === 'accepted' ? '拟投递至' : '收件箱目标 · '}${destination} · ${letterStatus[status]}`,
-            delivery === undefined ? null : `第 ${delivery.turn} 轮第 ${delivery.step} 步`, ` · ${wait}`),
-          delivery === undefined ? null : createElement('div', null, responseConfirmed ? '该步模型服务已响应' : '该步模型回音待确认'),
-          actions === undefined ? null : createElement('div', null, actions));
+            key: `batch:${key}`, 'data-whale-batch': key, style: { paddingBlock: '0.25rem' },
+          }, createElement('strong', null, `同批回执 · ${stepLabel(first.postmark)} · ${group.length} 封`),
+          createElement('ol', { style: { paddingInlineStart: '1.2rem' } }, ...group.map(letter => renderLetter(letter, now))));
         })));
     }
 
