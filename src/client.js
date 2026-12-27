@@ -2,7 +2,7 @@
 window.__ModuleLoader__.load({
   id: 'whale-express',
   factory(loadModule) {
-    const { createElement, useSyncExternalStore } = loadModule('react');
+    const { createElement, useEffect, useState, useSyncExternalStore } = loadModule('react');
 
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').SessionSnapshot>} SessionSource */
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').InputState>} InputSource */
@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
     /** @typedef {AttemptTiming & { id?: string, anchor?: number, settlementSeq?: number }} Attempt */
     /** @typedef {{ turn: number, step: number, attempts: Attempt[], closed: boolean }} Step */
     /** @typedef {{ acceptedAt?: number, turn?: number, step?: number, attempts: AttemptTiming[], unavailable: boolean, closed: boolean }} Timing */
-    /** @typedef {{ stage: 'submitting' | 'unconfirmed' } | { stage: 'accepted', evidence: PendingSubmission, waiting: boolean, timing?: Timing } | null} Receipt */
+    /** @typedef {{ stage: 'submitting' | 'unconfirmed' } | { stage: 'accepted', evidence: Pick<PendingSubmission, 'requestId' | 'placement'>, waiting: boolean, timing?: Timing } | null} Receipt */
 
     /** @param {unknown} value */
     const nonEmpty = value => typeof value === 'string' && /\S/u.test(value);
@@ -460,14 +460,321 @@ window.__ModuleLoader__.load({
       getSnapshot: () => null,
     };
 
-    /** @param {{ receipts?: Pick<ReturnType<typeof observeReceipts>, 'getSnapshot' | 'subscribe'> }} props */
-    function ReceiptDock({ receipts }) {
+    /** @typedef {import('./dsh-contract').InboxTarget} InboxTarget */
+    /** @typedef {import('./dsh-contract').InboxMessage} InboxMessage */
+    /** @typedef {{ turn: number, step: number, time: number }} Delivery */
+    /** @typedef {{ message: InboxMessage, target: InboxTarget, tracked: boolean, acceptedAt?: number, delivery?: Delivery, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
+    /** @typedef {{ id: string, requestId?: string, target: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', observedAt?: number, waitMs?: number, delivery?: Delivery, responseConfirmed?: boolean, actions?: string }} Letter */
+
+    const inboxTargets = /** @type {const} */ (['next-step', 'next-turn']);
+
+    /** @param {InboxMessage} message */
+    function preview(message) {
+      const text = message.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim();
+      const attachment = message.content.some(block => block.type === 'file' || block.type === 'image');
+      return [text, attachment ? '含附件' : ''].filter(Boolean).join(' · ') || '消息';
+    }
+
+    /** @param {boolean} complete @param {ReadonlyMap<string, InboxRecord>} known */
+    function foldInbox(complete, known) {
+      /** @type {Map<string, InboxRecord>} */
+      const records = new Map();
+      /** @type {Record<InboxTarget, (string | undefined)[]>} */
+      const queues = { 'next-step': [], 'next-turn': [] };
+      /** @type {Set<string>} */
+      const claims = new Set();
+      /** @type {Set<string>} */
+      const respondedSteps = new Set();
+      let turnOpen = false;
+      /** @type {{ turn: number, step: number } | undefined} */
+      let step;
+
+      return {
+        records,
+        respondedSteps,
+        /** @param {import('./dsh-contract').Inbox} projection */
+        seedPending(projection) {
+          // Ignore a projection update that disagrees with already observed splices.
+          if (inboxTargets.some(target => queues[target].some((id, index) =>
+            id !== undefined && id !== projection[target][index]?.id))) return false;
+          for (const target of inboxTargets) {
+            queues[target] = projection[target].map(message => message.id);
+            for (const message of projection[target]) {
+              if (message.source.kind !== 'user' || records.has(message.id)) continue;
+              records.set(message.id, { message, target, tracked: true, status: 'queued' });
+            }
+          }
+          return true;
+        },
+        /** @param {SessionEvent} event @returns {boolean} whether letter evidence changed */
+        append(event) {
+          const { type, time, data } = event;
+          if (type === 'agent/inbox/spliced' && data.target !== undefined && data.start !== undefined) {
+            const { target, start, removedCount = 0, inserted = [] } = data;
+            const queue = queues[target];
+            // A history page may start in the middle of a queue's lifetime.
+            // Unseen positions stay empty until a splice identifies what's there.
+            queue.length = Math.max(queue.length, start + removedCount);
+            const removed = queue.splice(start, removedCount, ...inserted.map(message => message.id));
+            for (const id of removed) {
+              const row = id === undefined ? undefined : records.get(id);
+              if (row === undefined || row.status === 'delivered') continue;
+              row.status = data.outcome === 'canceled' ? 'canceled' : 'claimed';
+              if (row.status === 'claimed') claims.add(row.message.id);
+            }
+            for (const message of inserted) {
+              if (message.source.kind !== 'user') continue;
+              const previous = records.get(message.id);
+              records.set(message.id, {
+                message, target, status: 'queued',
+                tracked: previous?.tracked || target === 'next-step' || turnOpen || start > 0,
+                acceptedAt: previous === undefined && complete && Number.isSafeInteger(time) ? time : previous?.acceptedAt,
+              });
+              claims.delete(message.id);
+            }
+            return true;
+          }
+          if (type === 'session/end-seed' && data.inherited === true) {
+            // A fork may inherit queue items, but the parent's receipts stay in the parent.
+            records.clear();
+            claims.clear();
+            respondedSteps.clear();
+            turnOpen = false;
+            step = undefined;
+            complete = false;
+          } else if (type === 'turn/start') {
+            turnOpen = true;
+            step = undefined;
+          } else if (type === 'step/start' && data.turn !== undefined && data.step !== undefined) {
+            turnOpen = true;
+            step = { turn: data.turn, step: data.step };
+          } else if (type === 'step/end') {
+            step = undefined;
+          } else if (type === 'turn/end') {
+            turnOpen = false;
+            step = undefined;
+            for (const id of claims) {
+              const row = records.get(id);
+              if (row?.status === 'claimed') row.status = 'unknown';
+            }
+            const changed = claims.size > 0;
+            claims.clear();
+            return changed;
+          } else if (type === 'user/message' && event.surfaceOp === 'append' && data.id !== undefined) {
+            const previous = records.get(data.id) ?? known.get(data.id);
+            if (previous === undefined || data.source?.kind !== 'user') return false;
+            if (previous.delivery !== undefined) return false;
+            const row = { ...previous };
+            row.status = step === undefined ? 'unknown' : 'delivered';
+            if (step !== undefined) row.delivery = { ...step, time };
+            records.set(data.id, row);
+            claims.delete(data.id);
+            return true;
+          } else if ((type === 'assistant/attempt' || (type === 'assistant/message' && event.surfaceOp === 'append'))
+            && data.turn !== undefined && data.step !== undefined) {
+            const key = `${data.turn}:${data.step}`;
+            if (!respondedSteps.has(key) && settledTiming(event).responseAt !== undefined) {
+              respondedSteps.add(key);
+              return true;
+            }
+          }
+          return false;
+        },
+      };
+    }
+
+    /** @param {import('./dsh-contract').SessionBinding} binding @param {ClientContext['connection']['state']} connection */
+    function observeLetters({ session, eventSource }, connection) {
+      const inbox = session.projections.faceOf('inbox');
+      /** @type {Set<() => void>} */
+      const listeners = new Set();
+      /** @type {Map<string, InboxRecord>} */
+      const known = new Map();
+      /** @type {Map<string, number>} */
+      const observed = new Map();
+      /** @type {Map<string, PendingSubmission>} */
+      const acceptedEchoes = new Map();
+      /** @type {Set<string>} */
+      const confirmedResponses = new Set();
+      /** @type {Letter[]} */
+      let letters = [];
+      let fold = foldInbox(false, known);
+      let needsQueueBaseline = false;
+      let scheduled = false;
+      let disposed = false;
+
+      function publish() {
+        const { pendingSubmissions, openState, running, subagent } = session.getSnapshot();
+        const current = openState === 'open' && connection.getSnapshot() === 'connected';
+        const projection = inbox.getSnapshot();
+        if (needsQueueBaseline && current && projection !== undefined) {
+          needsQueueBaseline = !fold.seedPending(projection);
+        }
+        for (const echo of pendingSubmissions) {
+          if (echo.placement !== 'transcript') acceptedEchoes.set(echo.requestId, echo);
+        }
+        /** @type {Map<string, { message: InboxMessage, target: InboxTarget }>} */
+        const pending = new Map();
+        for (const target of inboxTargets) {
+          for (const message of projection?.[target] ?? []) {
+            if (message.source.kind === 'user') pending.set(message.id, { message, target });
+          }
+        }
+
+        for (const [id, row] of fold.records) {
+          const earlier = known.get(id);
+          const rpcId = row.message.source.rpcId;
+          if (!row.tracked && earlier === undefined && (rpcId === undefined || !acceptedEchoes.has(rpcId))) continue;
+          if (earlier?.delivery !== undefined && row.delivery === undefined) continue;
+          known.set(id, { ...row, acceptedAt: row.acceptedAt ?? earlier?.acceptedAt });
+        }
+        for (const [id, pendingRow] of pending) {
+          if (!known.has(id) && !fold.records.has(id)) known.set(id, { ...pendingRow, tracked: true, status: 'queued' });
+        }
+
+        const now = performance.now();
+        /** @type {Letter[]} */
+        const next = [];
+        for (const [id, record] of known) {
+          const pendingRow = pending.get(id);
+          const { acceptedAt, delivery } = record;
+          const terminal = delivery !== undefined || record.status === 'canceled';
+          const claimed = fold.records.get(id)?.status === 'claimed';
+          const status = terminal ? record.status : !current ? 'unknown'
+            : claimed ? (pendingRow === undefined ? 'claimed' : 'unknown')
+            : pendingRow !== undefined ? 'queued' : 'unknown';
+          const message = status === 'queued' ? pendingRow?.message ?? record.message : record.message;
+          const target = status === 'queued' ? pendingRow?.target ?? record.target : record.target;
+          const requestId = message.source.rpcId;
+          if (requestId !== undefined) acceptedEchoes.delete(requestId);
+          if ((status === 'queued' || status === 'claimed') && !observed.has(id)) observed.set(id, now);
+          const mutable = !subagent || subagent.address.mode === 'continuable';
+          const editable = message.content.every(block => block.type === 'text');
+          const actions = status !== 'queued' ? undefined : target === 'next-step' ? '可在聊天中查看待投递插话'
+            : !mutable ? '可在 DSH 原生队列中查看'
+            : `DSH 原生队列可${editable ? '编辑、' : ''}撤回${running ? '、改为本轮插话' : ''}`;
+          if (delivery !== undefined && fold.respondedSteps.has(`${delivery.turn}:${delivery.step}`)) confirmedResponses.add(id);
+          next.push({
+            id, requestId, target, status, delivery, actions, text: preview(message),
+            responseConfirmed: confirmedResponses.has(id),
+            observedAt: observed.get(id),
+            waitMs: delivery !== undefined && acceptedAt !== undefined && Number.isSafeInteger(delivery.time)
+              && delivery.time >= acceptedAt ? delivery.time - acceptedAt : undefined,
+          });
+        }
+        for (const echo of acceptedEchoes.values()) {
+          next.push({
+            id: echo.requestId, requestId: echo.requestId, text: echo.text || '消息',
+            target: echo.placement === 'queued' ? 'next-turn' : 'next-step', status: 'accepted',
+          });
+        }
+        if (JSON.stringify(next) === JSON.stringify(letters)) return;
+        letters = next;
+        for (const listener of listeners) listener();
+      }
+
+      function schedule() {
+        if (scheduled) return;
+        scheduled = true;
+        // The queue projection and event feed can publish in either order.
+        queueMicrotask(() => {
+          scheduled = false;
+          if (!disposed) publish();
+        });
+      }
+
+      function rebuild() {
+        const { entries, hasMore } = eventSource.getSnapshot();
+        fold = foldInbox(!hasMore, known);
+        for (const entry of entries) if (entry.type === 'event') fold.append(entry.event);
+        needsQueueBaseline = hasMore;
+      }
+
+      const subscriptions = [session.subscribe(schedule), inbox.subscribe(schedule), connection.subscribe(schedule),
+        eventSource.subscribe(() => {
+          const { change } = eventSource.getSnapshot();
+          if (change.kind === 'replace' || change.kind === 'prepend') {
+            rebuild();
+            schedule();
+          } else if (change.kind === 'append') {
+            for (const entry of change.entries) if (entry.type === 'event' && fold.append(entry.event)) schedule();
+          } else if (change.kind === 'settle-assistant' && change.entry !== undefined && fold.append(change.entry.event)) {
+            schedule();
+          }
+        })];
+      rebuild();
+      publish();
+      return {
+        getSnapshot: () => letters,
+        /** @param {() => void} listener */
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+        dispose() {
+          disposed = true;
+          for (const unsubscribe of subscriptions) unsubscribe();
+          listeners.clear();
+        },
+      };
+    }
+
+    const letterStatus = {
+      accepted: 'DSH 已接收，等待收件箱确认', queued: '等待领取', claimed: '已领取，等待写入',
+      canceled: '已从队列撤回', delivered: '已写入', unknown: '当前状态待核实',
+    };
+
+    /** @param {{ letters: Letter[] }} props */
+    function LetterList({ letters }) {
+      const [open, setOpen] = useState(() => false);
+      const [now, setNow] = useState(() => performance.now());
+      const ticking = open && letters.some(({ status }) => status === 'queued' || status === 'claimed');
+      useEffect(() => {
+        if (!ticking) return;
+        setNow(performance.now());
+        const timer = setInterval(() => setNow(performance.now()), 1000);
+        return () => clearInterval(timer);
+      }, [ticking]);
+      if (letters.length === 0) return null;
+      return createElement('details', {
+        'data-whale-letters': true, open,
+      }, createElement('summary', {
+        onClick(/** @type {{ preventDefault(): void }} */ event) {
+          event.preventDefault();
+          setOpen(!open);
+        },
+      }, `待发消息追踪（${letters.length}）`),
+      createElement('ol', { style: { maxHeight: '11rem', overflowY: 'auto', margin: '0.35rem 0', paddingInlineStart: '1.6rem' } },
+        ...letters.map(letter => {
+          const { id, target, text, status, delivery, responseConfirmed, observedAt, waitMs, requestId, actions } = letter;
+          const active = status === 'queued' || status === 'claimed';
+          const wait = waitMs !== undefined ? `入队至写入 ${waitMs} ms`
+            : active && observedAt !== undefined ? `距本页首次观察约 ${Math.floor(Math.max(0, now - observedAt) / 1000)} 秒` : '等待时间未知';
+          const destination = target === 'next-step' ? '本轮下一步' : '下一轮';
+          return createElement('li', {
+            key: id, 'data-whale-letter': id, 'data-whale-request': requestId,
+            'data-whale-target': target, 'data-whale-status': status, 'data-whale-wait-ms': waitMs,
+            style: { paddingBlock: '0.25rem' },
+          }, createElement('div', {
+            title: text, style: { textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' },
+          }, text), createElement('div', null,
+            `${status === 'accepted' ? '拟投递至' : '收件箱目标 · '}${destination} · ${letterStatus[status]}`,
+            delivery === undefined ? null : `第 ${delivery.turn} 轮第 ${delivery.step} 步`, ` · ${wait}`),
+          delivery === undefined ? null : createElement('div', null, responseConfirmed ? '该步模型服务已响应' : '该步模型回音待确认'),
+          actions === undefined ? null : createElement('div', null, actions));
+        })));
+    }
+
+    /** @param {{ receipts?: ReturnType<typeof observeReceipts>, letters?: ReturnType<typeof observeLetters> }} props */
+    function ReceiptDock({ receipts, letters }) {
       const source = receipts ?? unavailable;
       const receipt = useSyncExternalStore(source.subscribe, source.getSnapshot);
+      const letterSource = letters ?? unavailable;
+      const mailbox = useSyncExternalStore(letterSource.subscribe, letterSource.getSnapshot);
       const label = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt);
       return createElement('div', {
         'data-whale-express': receipts === undefined ? 'unavailable' : receipt?.stage ?? 'idle',
-        style: label === '' ? undefined : {
+        style: label === '' && !mailbox?.length ? undefined : {
           minWidth: 0,
           padding: '0.25rem 0.65rem', borderRadius: '0.65rem',
           background: 'color-mix(in srgb, currentColor 6%, transparent)', fontSize: '0.83rem',
@@ -477,12 +784,13 @@ window.__ModuleLoader__.load({
         role: 'status', 'aria-atomic': 'true',
         style: label === '' ? undefined : { display: 'flex', alignItems: 'center', gap: '0.45em' },
       }, label === '' ? null : createElement('span', { 'aria-hidden': 'true' }, '🐋✉️'), label),
-      receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null);
+      receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
+      mailbox?.length ? createElement(LetterList, { letters: mailbox }) : null);
     }
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
     function apply(ctx) {
-      /** @type {Map<import('./dsh-contract').SessionBinding, ReturnType<typeof observeReceipts> & { stop: () => void }>} */
+      /** @type {Map<import('./dsh-contract').SessionBinding, { receipts: ReturnType<typeof observeReceipts>, letters: ReturnType<typeof observeLetters>, stop: () => void }>} */
       const byBinding = new Map();
 
       ctx.effect(() => () => {
@@ -496,21 +804,23 @@ window.__ModuleLoader__.load({
           const binding = ctx.sessions.binding(sessionId);
           if (binding === undefined) return {};
           const current = byBinding.get(binding);
-          if (current !== undefined) return { receipts: current };
+          if (current !== undefined) return current;
 
           const input = ctx.conversation.input.for(binding.ctx).state;
-          const observer = observeReceipts(binding.session, input, ctx, sessionId);
+          const receipts = observeReceipts(binding.session, input, ctx, sessionId);
+          const letters = observeLetters(binding, ctx.connection.state);
           const stop = binding.ctx.effect(() => () => {
-            observer.dispose();
+            receipts.dispose();
+            letters.dispose();
             byBinding.delete(binding);
           });
-          const receipts = { ...observer, stop };
-          byBinding.set(binding, receipts);
-          return { receipts };
+          const observers = { receipts, letters, stop };
+          byBinding.set(binding, observers);
+          return observers;
         },
       }, ReceiptDock));
     }
 
-    return { inject: ['slots', 'sessions', 'conversation', 'remote', 'remote.session'], apply };
+    return { inject: ['slots', 'sessions', 'conversation', 'connection', 'remote', 'remote.session'], apply };
   },
 });
