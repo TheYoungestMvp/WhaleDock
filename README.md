@@ -31,6 +31,8 @@ dsh --profile web --patch $whalePatch
 
 列表按会话恢复。实际写入后，每条消息有一枚标明轮次和步骤的邮戳。同一会话、同一轮、同一步写入的多封信显示在同批回执中，每封信单独显示从首次确认入队到实际写入的耗时。等待期间显示距本页首次观察的约数。历史缺少入队时间时显示「等待时间未知」。
 
+领取后退回的消息回到宿主确认的队列，带有「曾退回队列」标记。收到明确撤回记录时显示「已从队列撤回」。连接恢复后，列表先核对宿主的队列与会话记录，仅从队列消失的消息显示「当前状态待核实」并保留最后确认状态。已有的送达回执按消息标识恢复，每条只显示一枚邮戳。核对过程只读取宿主记录，重新发送由用户使用原生输入框发起。
+
 ## 卸载与重装
 
 停止用上述命令启动的 DSH Web 进程，再用同一配置运行 `dsh --profile web`。原生输入和历史仍由 DSH 管理。重装时重新加上同一个 `--patch $whalePatch` 参数。由配置管理器加载包时，对应的包级补丁为 `cordis.patch.yml`。
@@ -43,4 +45,4 @@ npm run typecheck
 npm pack --dry-run
 ```
 
-工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #7 多条待发送消息追踪](docs/acceptance-issue-7.md) · [Issue #8 送达邮戳与同批回执](docs/acceptance-issue-8.md)
+工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #7 多条待发送消息追踪](docs/acceptance-issue-7.md) · [Issue #8 送达邮戳与同批回执](docs/acceptance-issue-8.md) · [Issue #9 消息退回与断线恢复](docs/acceptance-issue-9.md)

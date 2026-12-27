@@ -29,7 +29,10 @@ interface EffectScope {
 export interface SessionBinding {
   readonly ctx: EffectScope;
   readonly session: Observable<SessionSnapshot> & {
-    readonly projections: { faceOf(key: 'inbox'): Observable<Inbox | undefined> };
+    readonly projections: {
+      faceOf(key: 'inbox'): Observable<Inbox | undefined>;
+      seqOf(key: 'inbox'): number | undefined;
+    };
   };
   readonly eventSource: Observable<SessionEventWindow>;
 }
@@ -124,7 +127,10 @@ export type SessionAddress = { readonly kind: 'session'; readonly sessionId: str
 export interface ClientContext extends EffectScope {
   on(event: 'connection/reset', listener: () => void): () => void;
   readonly sessions: { binding(id: string): SessionBinding | undefined };
-  readonly connection: { readonly state: Observable<'connected' | 'connecting' | 'disconnected' | undefined> };
+  readonly connection: {
+    readonly state: Observable<'connected' | 'connecting' | 'disconnected' | undefined>;
+    readonly generation: Observable<{ readonly id: number } | undefined>;
+  };
   readonly remote: { readonly session: {
     follow(request: {
       readonly address: SessionAddress;
