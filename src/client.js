@@ -58,14 +58,14 @@ window.__ModuleLoader__.load({
     }
 
     const failureGuidance = {
-      credentials: ['凭据验证失败', '请在 DSH 模型设置中检查当前服务的 API Key 或登录状态。'],
-      access: ['模型服务拒绝访问', '请检查当前凭据是否有权使用所选模型。'],
-      proxy: ['代理需要认证', '请检查代理设置及其认证信息。'],
-      network: ['模型请求遇到网络错误', '请检查网络连接与模型服务地址。'],
-      rateLimit: ['模型服务限流', '请稍后重试，或检查服务的请求频率限制。'],
-      quota: ['模型服务额度不足', '请检查当前服务的余额或账户额度。'],
-      timeout: ['模型请求超时', '原因未确认。'],
-      unknown: ['模型请求失败', '原因未确认。'],
+      credentials: { title: '凭据验证失败', guidance: '请在 DSH 模型设置中检查当前服务的 API Key 或登录状态。' },
+      access: { title: '模型服务拒绝访问', guidance: '请检查当前凭据是否有权使用所选模型。' },
+      proxy: { title: '代理需要认证', guidance: '请检查代理设置及其认证信息。' },
+      network: { title: '模型请求遇到网络错误', guidance: '请检查网络连接与模型服务地址。' },
+      rateLimit: { title: '模型服务限流', guidance: '请稍后重试，或检查服务的请求频率限制。' },
+      quota: { title: '模型服务额度不足', guidance: '请检查当前服务的余额或账户额度。' },
+      timeout: { title: '模型请求超时', guidance: '原因未确认。' },
+      unknown: { title: '模型请求失败', guidance: '原因未确认。' },
     };
 
     /** @param {import('./dsh-contract').ModelFailure | undefined} failure @returns {FailureKind} */
@@ -74,9 +74,10 @@ window.__ModuleLoader__.load({
       // Use only structured facts. Provider messages may contain credentials.
       if (code === 'TIMEOUT' || status === 408 || status === 504) return 'timeout';
       if (status === 407) return 'proxy';
-      if (status === 403) return 'access';
-      if (status === 401 || code === 'AUTH' || code === 'MISSING_CREDENTIAL' || code === 'INVALID_CREDENTIAL'
+      if (status === 401 || code === 'MISSING_CREDENTIAL' || code === 'INVALID_CREDENTIAL'
         || code === 'ACCOUNT_SIGN_IN_REQUIRED' || code === 'ACCOUNT_TOKEN_INVALID') return 'credentials';
+      if (status === 403) return 'access';
+      if (code === 'AUTH') return 'credentials';
       if (status === 402 || code === 'QUOTA' || code === 'ACCOUNT_QUOTA') return 'quota';
       if (status === 429 || code === 'RATE_LIMIT') return 'rateLimit';
       if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'ENETUNREACH' || code === 'EHOSTUNREACH') return 'network';
@@ -89,6 +90,7 @@ window.__ModuleLoader__.load({
       const visible = event.type === 'assistant/message';
       const finish = stream?.findLast(record => record.type === 'chunk' && record.chunk.type === 'finish');
       const reason = finish?.type === 'chunk' ? finish.chunk.reason : undefined;
+      // DSH settles a completed reply as assistant/message and interrupted replies carry a flag.
       /** @type {AttemptTiming['outcome']} */
       let outcome = visible ? 'finished' : 'unknown';
       if (interrupted || reason?.kind === 'aborted') outcome = 'stopped';
@@ -441,7 +443,9 @@ window.__ModuleLoader__.load({
         const current = attempts.at(-1);
         const attemptLabel = attempts.length > 1 ? ` · 第 ${attempts.length} 次调用` : '';
         if (current?.failure !== undefined) {
-          return `DSH 已接收${attemptLabel} · ${failureGuidance[current.failure][0]} · 最后确认：${lastPhase(current)}`;
+          const { title } = failureGuidance[current.failure];
+          const uncertainty = current.failure === 'timeout' || current.failure === 'unknown' ? ' · 原因未确认' : '';
+          return `DSH 已接收${attemptLabel} · ${title}${uncertainty} · 最后确认：${lastPhase(current)}`;
         }
         if (current?.outcome === 'stopped') return `DSH 已接收${attemptLabel} · 模型调用已停止 · 最后确认：${lastPhase(current)}`;
         if (current?.bodyAt !== undefined) return `DSH 已接收${attemptLabel} · 模型服务已响应 · 正文已开始`;
@@ -487,7 +491,7 @@ window.__ModuleLoader__.load({
           createElement('li', { key: index, 'data-whale-attempt': index + 1, 'data-whale-outcome': attempt.outcome },
             createElement('div', null, `第 ${index + 1} 次调用 · ${attemptOutcome[attempt.outcome]}`),
             attempt.failure === undefined ? null : createElement('p', null,
-              `${failureGuidance[attempt.failure][0]}。最后确认：${lastPhase(attempt)}。${failureGuidance[attempt.failure][1]}`),
+              `${failureGuidance[attempt.failure].title}。最后确认：${lastPhase(attempt)}。${failureGuidance[attempt.failure].guidance}`),
             createElement('dl', null,
               createElement('dt', null, '模型调用'),
               createElement('dd', { 'data-whale-call': attempt.startObservedMs ?? '' }, attempt.startObservedMs === undefined
