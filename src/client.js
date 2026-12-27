@@ -2,7 +2,7 @@
 window.__ModuleLoader__.load({
   id: 'whale-express',
   factory(loadModule) {
-    const { createElement, useSyncExternalStore } = loadModule('react');
+    const { createElement, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } = loadModule('react');
 
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').SessionSnapshot>} SessionSource */
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').InputState>} InputSource */
@@ -16,6 +16,12 @@ window.__ModuleLoader__.load({
     /** @typedef {{ turn: number, step: number, attempts: Attempt[], closed: boolean }} Step */
     /** @typedef {{ acceptedAt?: number, turn?: number, step?: number, attempts: AttemptTiming[], unavailable: boolean, closed: boolean }} Timing */
     /** @typedef {{ stage: 'submitting' | 'unconfirmed' } | { stage: 'accepted', evidence: PendingSubmission, waiting: boolean, timing?: Timing } | null} Receipt */
+    /** @typedef {{ receipt: Receipt, expanded: boolean, height: number }} DockSnapshot */
+
+    const initialDock = { receipt: null, expanded: false, height: 120 };
+    const minOceanHeight = 64;
+    const maxOceanHeight = 300;
+    const transcriptReserve = 120;
 
     /** @param {unknown} value */
     const nonEmpty = value => typeof value === 'string' && /\S/u.test(value);
@@ -343,29 +349,35 @@ window.__ModuleLoader__.load({
       /** @type {readonly PendingSubmission[]} */
       let previousEchoes = [];
       let wasSending = false;
-      /** @type {Receipt} */
-      let receipt = null;
+      let wasActive = false;
+      /** @type {'automatic' | 'collapsed' | undefined} */
+      let pendingOceanExpansion;
+      /** @type {DockSnapshot} */
+      let dock = initialDock;
       /** @type {ReturnType<typeof followRequest> | undefined} */
       let follower;
       let lastTiming = '';
 
-      /** @param {Receipt} next */
-      function publish(next) {
-        if (next === receipt) return;
-        receipt = next;
+      /** @param {Partial<DockSnapshot>} changes */
+      function publish(changes) {
+        const next = { ...dock, ...changes };
+        if (next.receipt === dock.receipt && next.expanded === dock.expanded && next.height === dock.height) return;
+        dock = next;
         for (const listener of listeners) listener();
       }
 
       function publishTiming() {
+        const { receipt } = dock;
         if (receipt?.stage !== 'accepted' || follower === undefined) return;
         const timing = follower.snapshot();
         const serialized = JSON.stringify(timing);
         if (serialized === lastTiming) return;
         lastTiming = serialized;
-        publish({ ...receipt, timing });
+        publish({ receipt: { ...receipt, timing } });
       }
 
       function update() {
+        const { receipt } = dock;
         const snapshot = session.getSnapshot();
         const sending = input.getSnapshot().phase === 'sending';
         const turnPending = snapshot.awaitingFirstTurn || snapshot.running;
@@ -382,6 +394,7 @@ window.__ModuleLoader__.load({
 
         let next = receipt;
         if (sending && !wasSending) {
+          if (!turnPending) pendingOceanExpansion = 'automatic';
           follower?.dispose();
           lastTiming = '';
           follower = followRequest(ctx, snapshot.subagent?.address ?? { kind: 'session', sessionId }, publishTiming);
@@ -403,8 +416,14 @@ window.__ModuleLoader__.load({
         } else if (receipt?.stage === 'accepted' && receipt.waiting && !turnPending) {
           next = { ...receipt, waiting: false };
         }
+        // A user can collapse the ocean while the local send still awaits its
+        // first foreground status. Carry that choice into the corresponding work.
+        const started = turnPending && !wasActive;
+        const expanded = dock.expanded || (started && pendingOceanExpansion !== 'collapsed');
+        if (started) pendingOceanExpansion = undefined;
+        wasActive = turnPending;
         wasSending = sending;
-        publish(next);
+        publish({ receipt: next, expanded });
         publishTiming();
       }
 
@@ -412,7 +431,14 @@ window.__ModuleLoader__.load({
       const unsubscribeSession = session.subscribe(update);
       update();
       return {
-        getSnapshot: () => receipt,
+        getSnapshot: () => dock,
+        toggleOcean() {
+          const expanded = !dock.expanded;
+          if (pendingOceanExpansion !== undefined) pendingOceanExpansion = expanded ? 'automatic' : 'collapsed';
+          publish({ expanded });
+        },
+        /** @param {number} height */
+        resizeOcean: height => publish({ height }),
         /** @param {() => void} listener */
         subscribe(listener) {
           listeners.add(listener);
@@ -480,7 +506,10 @@ window.__ModuleLoader__.load({
     /** @param {{ timing?: Timing }} props */
     function TimingDetails({ timing }) {
       const started = timing?.acceptedAt;
-      return createElement('details', { 'data-whale-timing': true },
+      return createElement('details', {
+        'data-whale-timing': true,
+        style: { maxHeight: 'min(10rem, 24dvh)', overflowY: 'auto' },
+      },
         createElement('summary', null, '本次计时'),
         createElement('p', null, '回音和正文耗时从 DSH 首次确认入队起算。调用启动使用本页从原生提交起观测到的时间。'),
         createElement('p', { 'data-whale-accepted': started ?? '' },
@@ -508,26 +537,168 @@ window.__ModuleLoader__.load({
 
     const unavailable = {
       subscribe: () => () => {},
-      getSnapshot: () => null,
+      getSnapshot: () => initialDock,
     };
 
-    /** @param {{ receipts?: Pick<ReturnType<typeof observeReceipts>, 'getSnapshot' | 'subscribe'> }} props */
+    /** @param {{ id: string, oceanRef: { current: HTMLDivElement | null }, expanded: boolean, height: number, heightLimit: number, resize: (height: number) => void }} props */
+    function Ocean({ id, oceanRef, expanded, height, heightLimit, resize }) {
+      const drag = useRef(/** @type {{ pointer: number, y: number, height: number } | null} */ (null));
+      const minimum = Math.min(minOceanHeight, Math.max(24, Math.floor(heightLimit / 2)));
+      const visibleHeight = Math.min(Math.max(height, minimum), heightLimit);
+      const resizable = heightLimit > minimum;
+
+      /** @param {number} next */
+      function resizeTo(next) {
+        if (!resizable) return;
+        resize(Math.min(heightLimit, Math.max(minimum, Math.round(next))));
+      }
+
+      return createElement('div', {
+        id, ref: oceanRef, hidden: !expanded, 'data-whale-ocean': '',
+        style: {
+          position: 'relative', height: visibleHeight, overflow: 'hidden', borderRadius: '0.5rem',
+          color: '#e6f7fb', background: 'linear-gradient(#317d92, #164a68 65%, #123953)',
+        },
+      }, createElement('div', {
+        'aria-hidden': 'true',
+        style: { height: '100%', display: 'grid', placeItems: 'center', fontSize: '1.85rem' },
+      }, '🐋'),
+      createElement('div', {
+        role: 'separator', tabIndex: 0, 'aria-label': '调整海洋高度', 'aria-orientation': 'horizontal',
+        'aria-valuemin': minimum, 'aria-valuemax': heightLimit, 'aria-valuenow': visibleHeight,
+        style: {
+          position: 'absolute', inset: '0 0 auto', height: 20, display: resizable ? 'grid' : 'none', placeItems: 'center',
+          touchAction: 'none', cursor: 'ns-resize', userSelect: 'none', outlineOffset: '-2px',
+        },
+        /** @param {PointerEvent & { currentTarget: HTMLElement }} event */
+        onPointerDown(event) {
+          if (event.button !== 0 || drag.current !== null) return;
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { pointer: event.pointerId, y: event.clientY, height: visibleHeight };
+        },
+        /** @param {PointerEvent} event */
+        onPointerMove(event) {
+          const start = drag.current;
+          if (start?.pointer === event.pointerId) resizeTo(start.height + start.y - event.clientY);
+        },
+        /** @param {PointerEvent} event */
+        onLostPointerCapture(event) {
+          if (drag.current?.pointer === event.pointerId) drag.current = null;
+        },
+        /** @param {KeyboardEvent} event */
+        onKeyDown(event) {
+          switch (event.key) {
+            case 'ArrowUp': resizeTo(visibleHeight + 10); break;
+            case 'ArrowDown': resizeTo(visibleHeight - 10); break;
+            case 'Home': resizeTo(minimum); break;
+            case 'End': resizeTo(heightLimit); break;
+            default: return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+        },
+      }, createElement('span', {
+        'aria-hidden': 'true',
+        style: { width: 32, maxWidth: '80%', height: 3, borderRadius: 3, background: 'currentColor' },
+      })));
+    }
+
+    /** @param {{ receipts?: ReturnType<typeof observeReceipts> }} props */
     function ReceiptDock({ receipts }) {
       const source = receipts ?? unavailable;
-      const receipt = useSyncExternalStore(source.subscribe, source.getSnapshot);
-      const label = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt);
+      const { receipt, expanded, height } = useSyncExternalStore(source.subscribe, source.getSnapshot);
+      const label = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt) || '小鲸快递';
+      const dockRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+      const oceanRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+      const oceanId = useId();
+      const [heightLimit, setHeightLimit] = useState(maxOceanHeight);
+
+      useLayoutEffect(() => {
+        const root = dockRef.current;
+        if (root === null || receipts === undefined) return;
+        const seat = /** @type {HTMLElement | null} */ (root.closest('[data-composer-seat]'));
+        const scroll = root.closest('[data-conversation-scroll]');
+        const viewport = window.visualViewport;
+        const draftLimitProperty = '--dsh-composer-text-max-height';
+        const draftLimitStyle = seat?.style;
+        const previousDraftLimit = draftLimitStyle?.getPropertyValue(draftLimitProperty) ?? '';
+        const previousDraftPriority = draftLimitStyle?.getPropertyPriority(draftLimitProperty) ?? '';
+        const nativeDraftLimit = seat === null ? NaN
+          : Number.parseFloat(getComputedStyle(seat).getPropertyValue(draftLimitProperty));
+        let appliedDraftLimit = '';
+
+        function restoreDraftLimit() {
+          if (appliedDraftLimit === '' || draftLimitStyle?.getPropertyValue(draftLimitProperty) !== appliedDraftLimit) return;
+          draftLimitStyle.setProperty(draftLimitProperty, previousDraftLimit, previousDraftPriority);
+          appliedDraftLimit = '';
+        }
+
+        function measure() {
+          const viewportBudget = (viewport?.height ?? window.innerHeight) * 0.45;
+          let nativeBudget = viewportBudget;
+          if (seat !== null && scroll !== null) {
+            const oceanHeight = oceanRef.current?.offsetHeight ?? 0;
+            const composerBudget = scroll.clientHeight - transcriptReserve;
+            const draft = seat.querySelector('[data-input-scroll]');
+            const draftHeight = draft?.clientHeight ?? 0;
+            const chromeHeight = seat.clientHeight - oceanHeight - draftHeight;
+            const draftLimit = Math.max(64, composerBudget - chromeHeight);
+
+            // DSH already scrolls the draft internally. Short windows need a
+            // lower ceiling so a long draft leaves room for the transcript too.
+            if (draftHeight > 0 && draftLimit < nativeDraftLimit) {
+              const nextDraftLimit = `${draftLimit}px`;
+              if (nextDraftLimit !== appliedDraftLimit) {
+                draftLimitStyle?.setProperty(draftLimitProperty, nextDraftLimit);
+                appliedDraftLimit = nextDraftLimit;
+              }
+            } else {
+              restoreDraftLimit();
+            }
+            nativeBudget = composerBudget - (seat.clientHeight - oceanHeight);
+          }
+          setHeightLimit(Math.max(0, Math.floor(Math.min(maxOceanHeight, viewportBudget, nativeBudget))));
+        }
+
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(root);
+        if (seat !== null) observer.observe(seat);
+        if (scroll !== null) observer.observe(scroll);
+        window.addEventListener('resize', measure);
+        viewport?.addEventListener('resize', measure);
+        return () => {
+          observer.disconnect();
+          restoreDraftLimit();
+          window.removeEventListener('resize', measure);
+          viewport?.removeEventListener('resize', measure);
+        };
+      }, [receipts]);
+
       return createElement('div', {
+        ref: dockRef,
         'data-whale-express': receipts === undefined ? 'unavailable' : receipt?.stage ?? 'idle',
-        style: label === '' ? undefined : {
-          minWidth: 0,
+        style: {
+          minWidth: 0, maxWidth: '100%', boxSizing: 'border-box',
           padding: '0.25rem 0.65rem', borderRadius: '0.65rem',
           background: 'color-mix(in srgb, currentColor 6%, transparent)', fontSize: '0.83rem',
           overflowWrap: 'anywhere',
         },
       }, createElement('div', {
-        role: 'status', 'aria-atomic': 'true',
-        style: label === '' ? undefined : { display: 'flex', alignItems: 'center', gap: '0.45em' },
-      }, label === '' ? null : createElement('span', { 'aria-hidden': 'true' }, '🐋✉️'), label),
+        style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.2em 0.65em', minWidth: 0 },
+      }, createElement('div', {
+        role: 'status', 'aria-atomic': 'true', style: { minWidth: 0 },
+      }, createElement('span', { 'aria-hidden': 'true' }, '🐋✉️ '), label),
+      receipts === undefined ? null : createElement('button', {
+        type: 'button', 'aria-expanded': expanded, 'aria-controls': oceanId, onClick: receipts.toggleOcean,
+        /** @param {PointerEvent} event */
+        onPointerDown: event => event.preventDefault(),
+        style: { font: 'inherit', color: 'inherit', cursor: 'pointer' },
+      }, expanded ? '收起海洋' : '展开海洋')),
+      receipts === undefined ? null : createElement(Ocean, {
+        id: oceanId, oceanRef, expanded, height, heightLimit, resize: receipts.resizeOcean,
+      }),
       receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null);
     }
 

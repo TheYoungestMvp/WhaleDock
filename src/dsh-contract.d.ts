@@ -119,6 +119,10 @@ export interface ClientContext extends EffectScope {
 
 interface ReactExports {
   createElement<Props>(type: string | ((props: Props) => unknown), props: Props | null, ...children: unknown[]): unknown;
+  useId(): string;
+  useLayoutEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
+  useRef<T>(initialValue: T): { current: T };
+  useState<T>(initialValue: T): [T, (value: T) => void];
   useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
 }
 

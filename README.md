@@ -25,6 +25,8 @@ dsh --profile web --patch $whalePatch
 
 模型调用失败时，回执显示该次尝试最后已确认的阶段。展开「本次计时」查看各次尝试的结果及相应提示。错误类型来自宿主提供的错误码或 HTTP 状态。普通超时显示「原因未确认」。
 
+使用「展开海洋」打开面板。拖动上缘的短横条调整高度，也可以聚焦短横条后使用方向键。首次展开以 120 px 为初值，空间充足时可调至 300 px。窗口空间紧张时，海洋缩小，长草稿可在原生输入框内滚动。点「收起海洋」后，本次任务的等待和插话仍使用紧凑状态行，随时可以手动展开。
+
 回执跟随当前浏览器里的本地提交。每条回执观察该消息首次写入的执行步骤。刷新或重新打开页面后，可在 DSH 原生会话历史中查看已退休的提交回显及结果。
 
 ## 卸载与重装
@@ -39,4 +41,4 @@ npm run typecheck
 npm pack --dry-run
 ```
 
-工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md)
+工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #17 海洋面板缩放与手动收起](docs/acceptance-issue-17.md)
