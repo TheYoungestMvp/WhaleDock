@@ -343,14 +343,18 @@ window.__ModuleLoader__.load({
       let wasSending = false;
       /** @type {Receipt} */
       let receipt = null;
+      let running = false;
+      /** @type {{ receipt: Receipt, running: boolean }} */
+      let view = { receipt, running };
       /** @type {ReturnType<typeof followRequest> | undefined} */
       let follower;
       let lastTiming = '';
 
       /** @param {Receipt} next */
       function publish(next) {
-        if (next === receipt) return;
+        if (next === receipt && running === view.running) return;
         receipt = next;
+        view = { receipt, running };
         for (const listener of listeners) listener();
       }
 
@@ -367,6 +371,7 @@ window.__ModuleLoader__.load({
         const snapshot = session.getSnapshot();
         const sending = input.getSnapshot().phase === 'sending';
         const turnPending = snapshot.awaitingFirstTurn || snapshot.running;
+        running = turnPending;
         // DSH publishes the accepted echo and settles its single in-flight
         // composer send in the same update. Other echoes may already be in view.
         const echoes = snapshot.pendingSubmissions;
@@ -410,7 +415,7 @@ window.__ModuleLoader__.load({
       const unsubscribeSession = session.subscribe(update);
       update();
       return {
-        getSnapshot: () => receipt,
+        getSnapshot: () => view,
         /** @param {() => void} listener */
         subscribe(listener) {
           listeners.add(listener);
@@ -433,21 +438,31 @@ window.__ModuleLoader__.load({
     }
 
     /** @param {Receipt} receipt */
+    function deliveredStep(receipt) {
+      if (receipt?.stage !== 'accepted' || receipt.evidence.placement === 'transcript') return undefined;
+      const { turn, step } = receipt.timing ?? {};
+      if (turn !== undefined && step !== undefined) return `已送达第 ${turn} 轮第 ${step} 步`;
+    }
+
+    /** @param {Receipt} receipt */
     function labelFor(receipt) {
       if (receipt?.stage === 'submitting') return '正在提交';
       if (receipt?.stage === 'unconfirmed') return 'DSH 受理未确认，请查看会话记录';
       if (receipt?.stage === 'accepted') {
         const attempts = receipt.timing?.attempts ?? [];
         const current = attempts.at(-1);
+        const delivered = deliveredStep(receipt);
+        const status = delivered === undefined ? 'DSH 已接收' : `DSH 已接收 · ${delivered}`;
         const attemptLabel = attempts.length > 1 ? ` · 第 ${attempts.length} 次调用` : '';
         if (current?.failure !== undefined) {
-          return `DSH 已接收${attemptLabel} · ${failureGuidance[current.failure][0]} · 最后确认：${lastPhase(current)}`;
+          return `${status}${attemptLabel} · ${failureGuidance[current.failure][0]} · 最后确认：${lastPhase(current)}`;
         }
-        if (current?.outcome === 'stopped') return `DSH 已接收${attemptLabel} · 模型调用已停止 · 最后确认：${lastPhase(current)}`;
-        if (current?.bodyAt !== undefined) return `DSH 已接收${attemptLabel} · 模型服务已响应 · 正文已开始`;
-        if (current?.responseAt !== undefined) return `DSH 已接收${attemptLabel} · 模型服务已响应`;
-        if (current?.outcome === 'running') return `DSH 已接收${attemptLabel} · 正在请求模型`;
-        if (current !== undefined || receipt.timing?.unavailable) return `DSH 已接收${attemptLabel} · 模型回音未确认`;
+        if (current?.outcome === 'stopped') return `${status}${attemptLabel} · 模型调用已停止 · 最后确认：${lastPhase(current)}`;
+        if (current?.bodyAt !== undefined) return `${status}${attemptLabel} · 模型服务已响应 · 正文已开始`;
+        if (current?.responseAt !== undefined) return `${status}${attemptLabel} · 模型服务已响应`;
+        if (current?.outcome === 'running') return `${status}${attemptLabel} · 正在请求模型`;
+        if (current !== undefined || receipt.timing?.unavailable) return `${status}${attemptLabel} · 模型回音未确认`;
+        if (delivered !== undefined) return status;
         if (receipt.evidence.placement === 'queued') return 'DSH 已接收 · 下一轮';
         if (receipt.evidence.placement === 'steering') return 'DSH 已接收 · 本轮下一步';
         if (receipt.waitingSince !== undefined) return 'DSH 已接收 · 等待模型回应';
@@ -504,8 +519,9 @@ window.__ModuleLoader__.load({
 
     const unavailable = {
       subscribe: () => () => {},
-      getSnapshot: () => null,
+      getSnapshot: () => unavailableView,
     };
+    const unavailableView = { receipt: null, running: false };
 
     // The DSH theme presenter sets color-scheme on the document. Keep colors
     // in CSS so a theme change leaves both the receipt and animations in place.
@@ -523,7 +539,7 @@ window.__ModuleLoader__.load({
         font-size: 0.75rem;
         font-variant-numeric: tabular-nums;
       }
-      .whale-express-art {
+      .whale-express-ocean {
         --whale-back-light: light-dark(#80adbf, #79b6f0);
         --whale-back: light-dark(#467ea3, #385eb5);
         --whale-shadow: light-dark(#325e83, #192c68);
@@ -536,15 +552,66 @@ window.__ModuleLoader__.load({
         --whale-coral: light-dark(#c8868e, #b695f9);
         --whale-bubble: light-dark(#3d807e, #8bf2f8);
         --whale-grain: light-dark(#4d53655c, transparent);
+        position: relative;
         flex: 0 0 auto;
         width: min(7.5rem, 36%);
-        height: auto;
+        min-width: 4.5rem;
+        min-height: 2rem;
         border-radius: 0.65rem;
-        pointer-events: none;
         background:
           radial-gradient(ellipse at 26% 0%, light-dark(#fff9e8, #3666b5), transparent 68%),
           linear-gradient(155deg, light-dark(#e7f4e7, #132851), light-dark(#acd8cf, #10152f));
       }
+      .whale-express-art {
+        display: block;
+        width: 100%;
+        height: auto;
+        pointer-events: none;
+      }
+      .whale-express-ocean button {
+        position: absolute;
+        min-width: 24px;
+        min-height: 24px;
+        padding: 0;
+        border: 0;
+        border-radius: 0.4rem;
+        background: transparent;
+        cursor: pointer;
+      }
+      .whale-express-ocean button:focus-visible {
+        outline: 2px solid var(--whale-bubble);
+        outline-offset: -2px;
+      }
+      .whale-express-ocean [aria-disabled="true"] { cursor: default; }
+      .whale-express-pet { inset: 3% 5% 14% 34%; }
+      .whale-express-pop {
+        display: grid;
+        place-items: center;
+        inset: 7% auto auto 0;
+        width: 32%;
+        height: 58%;
+      }
+      .whale-express-bubble {
+        display: block;
+        width: 0.9rem;
+        aspect-ratio: 1;
+        border: 1.5px solid var(--whale-bubble);
+        border-radius: 50%;
+        background: radial-gradient(circle at 32% 27%, #fff 0 8%, transparent 12%),
+          color-mix(in srgb, var(--whale-bubble) 20%, transparent);
+        box-shadow: 0 0 5px color-mix(in srgb, var(--whale-bubble) 48%, transparent);
+      }
+      .whale-express-feedback {
+        position: absolute;
+        inset: auto 0.2rem 0.12rem auto;
+        border-radius: 0.4rem;
+        background: light-dark(#f3faf3, #17284c);
+        color: light-dark(#214f58, #c8f3ff);
+        font-size: 0.68rem;
+        line-height: 1.25;
+        pointer-events: none;
+      }
+      .whale-express-feedback:not(:empty) { padding: 0.12rem 0.24rem; }
       .whale-express-art .bubble {
         filter: drop-shadow(0 0 2px light-dark(transparent, #84eeff));
       }
@@ -564,11 +631,27 @@ window.__ModuleLoader__.load({
       .whale-express-art .letter {
         filter: drop-shadow(0 0 3px light-dark(transparent, #ffc658bb));
       }
-      [data-whale-express="submitting"] .courier {
+      .whale-express-ocean[data-whale-action="submit"] .courier {
         animation: whale-express-submit 500ms ease-out both;
       }
-      [data-whale-express="accepted"] .courier {
+      .whale-express-ocean[data-whale-action="accept"] .courier {
         animation: whale-express-accept 1150ms ease-in-out both;
+      }
+      .whale-express-ocean[data-whale-action="deliver"] .courier {
+        animation: whale-express-deliver 700ms ease-in-out both;
+      }
+      .whale-express-ocean[data-whale-action="notice"] .courier { animation: none; }
+      .whale-express-ocean[data-whale-action="idle"] .courier {
+        animation: whale-express-wave 700ms ease-in-out both;
+      }
+      .whale-express-ocean[data-whale-action="waiting"] .courier {
+        animation: whale-express-nod 700ms ease-in-out both;
+      }
+      .whale-express-ocean[data-whale-action="delivering"] .fin {
+        animation: whale-express-guard 700ms ease-in-out both;
+      }
+      .whale-express-ocean[data-whale-action="bubble"] .whale-express-bubble {
+        animation: whale-express-pop 700ms ease-out both;
       }
       @keyframes whale-express-patrol {
         0%, 100% { transform: translate(-3px, 1px) rotate(-2deg); }
@@ -592,10 +675,33 @@ window.__ModuleLoader__.load({
         65% { transform: translate(5px, 2px) rotate(8deg); }
         100% { transform: translate(0, 0); }
       }
+      @keyframes whale-express-deliver {
+        0%, 100% { transform: translateX(0); }
+        55% { transform: translate(10px, -3px) rotate(-5deg); }
+      }
+      @keyframes whale-express-wave {
+        0%, 100% { transform: translateY(0); }
+        40% { transform: translateY(-5px) rotate(-9deg); }
+        70% { transform: translateY(-2px) rotate(5deg); }
+      }
+      @keyframes whale-express-nod {
+        0%, 100% { transform: rotate(0); }
+        45% { transform: translateY(3px) rotate(10deg); }
+      }
+      @keyframes whale-express-guard {
+        0%, 100% { transform: rotate(0); }
+        40%, 70% { transform: rotate(-36deg); }
+      }
+      @keyframes whale-express-pop {
+        0%, 100% { transform: scale(1); opacity: 1; }
+        35%, 75% { transform: scale(1.55); opacity: 0; }
+      }
       @media (prefers-reduced-motion: reduce) {
-        .whale-express-art .courier,
-        .whale-express-art .tail,
-        .whale-express-art .fin { animation: none; }
+        .whale-express-ocean .whale-express-art .courier,
+        .whale-express-ocean .whale-express-art .tail,
+        .whale-express-ocean .whale-express-art .fin,
+        .whale-express-ocean .whale-express-pop .whale-express-bubble { animation: none; }
+        .whale-express-ocean[data-whale-action="bubble"] .whale-express-pop .whale-express-bubble { opacity: 0.25; }
       }
     `;
 
@@ -681,6 +787,70 @@ window.__ModuleLoader__.load({
       });
     }
 
+    const reactions = {
+      idle: '你好！', waiting: '陪你等', delivering: '护好信封', bubble: '啵！',
+    };
+    /** @typedef {keyof typeof reactions} Reaction */
+    /** @typedef {{ kind: 'submit' | 'notice' | 'accept' | 'deliver', priority: true } | { kind: Reaction, priority: false }} OceanAction */
+
+    /** @param {{ receipt: Receipt, running: boolean, label: string }} props */
+    function Ocean({ receipt, running, label }) {
+      const requestId = receipt?.stage === 'accepted' ? receipt.evidence.requestId : undefined;
+      const delivered = deliveredStep(receipt) !== undefined;
+      const timing = receipt?.stage === 'accepted' ? receipt.timing : undefined;
+      const outcome = timing?.attempts.at(-1)?.outcome;
+      const submitting = receipt?.stage === 'submitting';
+      const notice = receipt?.stage === 'unconfirmed' || outcome === 'failed' || outcome === 'stopped' || timing?.unavailable
+        ? label : undefined;
+      const carryingLetter = running && receipt?.stage === 'accepted' && receipt.evidence.placement !== 'transcript'
+        && !delivered && !timing?.unavailable;
+      const mode = carryingLetter ? 'delivering' : running ? 'waiting' : 'idle';
+
+      const [activity, setActivity] = useState(() => ({
+        label, mode, requestId, delivered, submitting, notice,
+        action: /** @type {OceanAction | undefined} */ (undefined),
+      }));
+      let action = activity.action;
+      // Cancel local play in the same render as a new receipt, even if several host
+      // updates arrive before the old animation would have ended.
+      if (label !== activity.label || mode !== activity.mode || requestId !== activity.requestId
+        || delivered !== activity.delivered || submitting !== activity.submitting || notice !== activity.notice) {
+        if (submitting && !activity.submitting) action = { kind: 'submit', priority: true };
+        else if (notice !== undefined && notice !== activity.notice) action = { kind: 'notice', priority: true };
+        else if (delivered && (!activity.delivered || requestId !== activity.requestId)) action = { kind: 'deliver', priority: true };
+        else if (requestId !== undefined && requestId !== activity.requestId) action = { kind: 'accept', priority: true };
+        else if (!action?.priority) action = undefined;
+        setActivity({ label, mode, requestId, delivered, submitting, notice, action });
+      }
+
+      useEffect(() => {
+        if (action === undefined) return;
+        const timer = setTimeout(() => setActivity(current => current.action === action
+          ? { ...current, action: undefined } : current), action.kind === 'accept' ? 1150 : 700);
+        return () => clearTimeout(timer);
+      }, [action]);
+
+      const paused = submitting || action?.priority === true;
+      /** @param {Reaction} kind */
+      function play(kind) {
+        if (paused || action?.kind === kind) return;
+        setActivity(current => ({ ...current, action: { kind, priority: false } }));
+      }
+
+      return createElement('div', {
+        className: 'whale-express-ocean', 'data-whale-mode': mode, 'data-whale-action': action?.kind,
+      }, createElement(Courier, {}),
+      createElement('button', {
+        type: 'button', className: 'whale-express-pet', 'aria-label': '摸摸小鲸',
+        'aria-disabled': paused, onClick: () => play(mode),
+      }), mode === 'idle' ? null : createElement('button', {
+        type: 'button', className: 'whale-express-pop', 'aria-label': '戳气泡',
+        'aria-disabled': paused, onClick: () => play('bubble'),
+      }, createElement('span', { className: 'whale-express-bubble', 'aria-hidden': true })),
+      createElement('span', { className: 'whale-express-feedback', 'aria-live': 'polite' },
+        action?.priority === false ? reactions[action.kind] : null));
+    }
+
     /** @param {{ since: number }} props */
     function WaitingDuration({ since }) {
       const elapsed = () => Math.floor((performance.now() - since) / 1000);
@@ -692,15 +862,15 @@ window.__ModuleLoader__.load({
       return createElement('time', { className: 'whale-express-time', dateTime: `PT${seconds}S` }, `已等待 ${seconds} 秒`);
     }
 
-    /** @param {{ receipts?: Pick<ReturnType<typeof observeReceipts>, 'getSnapshot' | 'subscribe'> }} props */
+    /** @param {{ receipts?: ReturnType<typeof observeReceipts> & { id: number } }} props */
     function ReceiptDock({ receipts }) {
       const source = receipts ?? unavailable;
-      const receipt = useSyncExternalStore(source.subscribe, source.getSnapshot);
+      const { receipt, running } = useSyncExternalStore(source.subscribe, source.getSnapshot);
       const label = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt);
       const waitingSince = receipt?.stage === 'accepted' ? receipt.waitingSince : undefined;
       return createElement('div', {
         'data-whale-express': receipts === undefined ? 'unavailable' : receipt?.stage ?? 'idle',
-      }, receipts === undefined ? null : createElement(Courier, {}), createElement('div', null,
+      }, receipts === undefined ? null : createElement(Ocean, { key: receipts.id, receipt, running, label }), createElement('div', null,
         createElement('div', { role: 'status', 'aria-atomic': 'true' }, label),
         waitingSince === undefined ? null : createElement(WaitingDuration, { key: waitingSince, since: waitingSince }),
         receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
@@ -709,8 +879,9 @@ window.__ModuleLoader__.load({
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
     function apply(ctx) {
-      /** @type {Map<import('./dsh-contract').SessionBinding, ReturnType<typeof observeReceipts> & { stop: () => void }>} */
+      /** @type {Map<import('./dsh-contract').SessionBinding, ReturnType<typeof observeReceipts> & { id: number, stop: () => void }>} */
       const byBinding = new Map();
+      let nextId = 0;
 
       ctx.effect(() => {
         const style = document.createElement('style');
@@ -737,7 +908,7 @@ window.__ModuleLoader__.load({
             observer.dispose();
             byBinding.delete(binding);
           });
-          const receipts = { ...observer, stop };
+          const receipts = { ...observer, id: nextId++, stop };
           byBinding.set(binding, receipts);
           return { receipts };
         },

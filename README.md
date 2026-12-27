@@ -29,6 +29,8 @@ dsh --profile web --patch $whalePatch
 
 小鲸随 DSH 外观在浅色水彩和深色发光两种画风间切换。提交时小鲸前探，收到 DSH 受理证据后点头。首发等待从本页观察到受理时计时，切换主题时计时和动作继续。系统减少动态效果时，小鲸静态显示，文字回执仍可读。
 
+点击小鲸会触发随空闲、等待和投递变化的动作。任务运行期间也可以戳气泡。互动只在当前页面播放，实际送达和错误会立即接管动作。开启减少动态效果时，互动以文字反馈。两个按钮均可用 Tab 定位，再按 Enter 或空格操作。
+
 ## 卸载与重装
 
 停止用上述命令启动的 DSH Web 进程，再用同一配置运行 `dsh --profile web`。原生输入和历史仍由 DSH 管理。重装时重新加上同一个 `--patch $whalePatch` 参数。由配置管理器加载包时，对应的包级补丁为 `cordis.patch.yml`。
@@ -42,3 +44,5 @@ npm pack --dry-run
 ```
 
 工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #6 双主题与受理动作](docs/acceptance-issue-6.md)
+
+[Issue #20 气泡与小鲸鱼互动](docs/acceptance-issue-20.md)
