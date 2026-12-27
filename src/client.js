@@ -513,11 +513,15 @@ window.__ModuleLoader__.load({
 
     /** @typedef {import('./dsh-contract').InboxTarget} InboxTarget */
     /** @typedef {import('./dsh-contract').InboxMessage} InboxMessage */
+    /** @typedef {import('./dsh-contract').QueueAction} QueueAction */
+    /** @typedef {import('./dsh-contract').QueueSelection} QueueSelection */
+    /** @typedef {QueueSelection & { revision?: number }} QueueEntry */
+    /** @typedef {{ original: QueueEntry, text: string, blocked?: boolean }} QueueDraft */
     /** @typedef {{ turn: number, step: number }} StepLocation */
     /** @typedef {{ seq: number, time: number }} EventPosition */
     /** @typedef {StepLocation & EventPosition} Postmark */
-    /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, postmark?: Postmark, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
-    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, actions?: string }} Letter */
+    /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, postmark?: Postmark, revision?: number, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
+    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, queue?: QueueEntry }} Letter */
 
     const inboxTargets = /** @type {const} */ (['next-step', 'next-turn']);
 
@@ -586,7 +590,7 @@ window.__ModuleLoader__.load({
               const previous = records.get(message.id);
               if (previous?.postmark !== undefined) continue;
               records.set(message.id, {
-                message, target, status: 'queued',
+                message, target, status: 'queued', revision: seq,
                 admission: previous === undefined && complete && !inheritedIds.has(message.id)
                   ? { seq, time } : previous?.admission,
               });
@@ -668,19 +672,19 @@ window.__ModuleLoader__.load({
       let disposed = false;
 
       function publish() {
-        const { pendingSubmissions, openState, running, subagent } = session.getSnapshot();
+        const { pendingSubmissions, openState, subagent } = session.getSnapshot();
         const current = openState === 'open' && connection.getSnapshot() === 'connected';
         const projection = inbox.getSnapshot();
         if (needsQueueBaseline && current && projection !== undefined) {
           needsQueueBaseline = !fold.seedPending(projection);
         }
         for (const echo of pendingSubmissions) acceptedEchoes.set(echo.requestId, echo);
-        /** @type {Map<string, { message: InboxMessage, target: InboxTarget }>} */
+        /** @type {Map<string, { message: InboxMessage, target: InboxTarget, index: number }>} */
         const pending = new Map();
         for (const target of inboxTargets) {
-          for (const message of projection?.[target] ?? []) {
-            if (message.source.kind === 'user') pending.set(message.id, { message, target });
-          }
+          projection?.[target].forEach((message, index) => {
+            if (message.source.kind === 'user') pending.set(message.id, { message, target, index });
+          });
         }
 
         for (const [id, record] of known) {
@@ -701,9 +705,12 @@ window.__ModuleLoader__.load({
         }
 
         const now = performance.now();
+        const lastSeq = eventSource.getSnapshot().entries.findLast(entry => entry.type === 'event')?.event.seq;
         /** @type {Letter[]} */
         const next = [];
-        for (const [id, record] of known) {
+        for (const id of new Set([...pending.keys(), ...known.keys()])) {
+          const record = known.get(id);
+          if (record === undefined) continue;
           const pendingRow = pending.get(id);
           const { admission, postmark } = record;
           const terminal = postmark !== undefined || record.status === 'canceled';
@@ -716,14 +723,25 @@ window.__ModuleLoader__.load({
           const requestId = message.source.rpcId;
           if (requestId !== undefined) acceptedEchoes.delete(requestId);
           if ((status === 'queued' || status === 'claimed') && !observed.has(id)) observed.set(id, now);
-          const mutable = !subagent || subagent.address.mode === 'continuable';
-          const editable = message.content.every(block => block.type === 'text');
-          const actions = status !== 'queued' ? undefined : target === 'next-step' ? '可在聊天中查看待投递插话'
-            : target !== 'next-turn' || !mutable ? '可在 DSH 原生队列中查看'
-            : `DSH 原生队列可${editable ? '编辑、' : ''}撤回${running ? '、改为本轮插话' : ''}`;
+          /** @type {QueueEntry | undefined} */
+          let queue;
+          if (status === 'queued' && pendingRow !== undefined && !subagent) {
+            const { target, index } = pendingRow;
+            const afterSeq = record.revision ?? lastSeq;
+            if (afterSeq !== undefined) {
+              const above = projection?.[target][index - 1];
+              const below = projection?.[target][index + 1];
+              const parts = message.content.map(block => block.type === 'text' ? block.text : undefined);
+              queue = { id, target, index, afterSeq, revision: record.revision,
+                above: above?.source.kind === 'user' ? above.id : undefined,
+                below: below?.source.kind === 'user' ? below.id : undefined,
+                parts: parts.length && parts.every(part => typeof part === 'string') ? parts : undefined,
+              };
+            }
+          }
           if (postmark !== undefined && fold.respondedSteps.has(stepKey(postmark))) confirmedResponses.add(id);
           next.push({
-            id, requestId, target, status, postmark, actions, text: preview(message),
+            id, requestId, target, status, postmark, queue, text: preview(message),
             responseConfirmed: confirmedResponses.has(id),
             observedAt: observed.get(id),
             waitMs: postmark !== undefined && admission !== undefined && admission.seq < postmark.seq
@@ -789,10 +807,171 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /** @param {QueueEntry} original @param {QueueEntry | undefined} current */
+    function sameQueuedText(original, current) {
+      return current !== undefined && original.target === current.target && original.index === current.index
+        && (current.revision ?? -1) <= original.afterSeq
+        && JSON.stringify(original.parts) === JSON.stringify(current.parts);
+    }
+
+    const queueResults = {
+      applied: 'DSH 已确认操作。队列顺序以宿主更新为准。',
+      changed: '原条内容或队列位置已变，请核对最新状态。',
+      missing: '原条已离开原队列，请核对最新状态。',
+      unknown: '操作结果待核实，请先查看 DSH 当前队列。',
+      unavailable: '当前宿主或会话权限不允许此操作。',
+      invalid: 'DSH 拒绝了这次操作。',
+    };
+
+    /**
+     * @param {import('./dsh-contract').SessionBinding} binding
+     * @param {ClientContext} ctx
+     * @param {ReturnType<typeof observeLetters>} letters
+     * @param {Map<string, QueueDraft>} drafts
+     */
+    function manageLetters({ session }, ctx, letters, drafts) {
+      const { sessionId } = session;
+      const lifetime = new AbortController();
+      /** @type {Set<() => void>} */
+      const listeners = new Set();
+      /** @type {{ access: 'checking' | 'unavailable' | 'ready', reorder: boolean, busy: boolean, draft?: QueueDraft, notice: string }} */
+      let state = { access: 'checking', reorder: false, busy: false, draft: drafts.get(sessionId), notice: '' };
+      let active = false;
+      let probeId = 0;
+
+      /** @param {Partial<typeof state>} changes */
+      function publish(changes) {
+        if (lifetime.signal.aborted) return;
+        state = { ...state, ...changes };
+        if (state.draft === undefined) drafts.delete(sessionId);
+        else drafts.set(sessionId, state.draft);
+        for (const listener of listeners) listener();
+      }
+
+      /** @param {import('./dsh-contract').QueueRequest} request */
+      async function call(request) {
+        try {
+          const result = await ctx.connection.rpc.call('/whale-express', 'queue', request,
+            AbortSignal.any([lifetime.signal, AbortSignal.timeout(8000)]));
+          if (result.ok && result.value !== null && typeof result.value === 'object' && 'kind' in result.value) return result.value;
+        } catch {
+          // A lost acknowledgement leaves the operation uncertain. Do not retry it.
+        }
+        return { kind: 'unknown' };
+      }
+
+      async function probe() {
+        if (!active) return;
+        const id = ++probeId;
+        if (ctx.connection.state.getSnapshot() !== 'connected' || session.getSnapshot().subagent) {
+          publish({ access: 'unavailable', reorder: false });
+          return;
+        }
+        publish({ access: 'checking', reorder: false });
+        const result = await call({ sessionId, kind: 'capabilities' });
+        if (active && id === probeId) {
+          publish(result.kind === 'capabilities' && 'edit' in result && result.edit === true
+            ? { access: 'ready', reorder: 'reorder' in result && result.reorder === true }
+            : { access: 'unavailable', reorder: false });
+        }
+      }
+
+      /** @param {string} id */
+      const current = id => letters.getSnapshot().find(letter => letter.id === id)?.queue;
+
+      function reconcileDraft() {
+        const { draft, busy } = state;
+        if (draft && !busy && !draft.blocked && !sameQueuedText(draft.original, current(draft.original.id))) {
+          publish({ draft: { ...draft, blocked: true }, notice: '原条已有变化，当前草稿已保留。' });
+        }
+      }
+
+      /** @param {QueueEntry} original @param {QueueAction} action */
+      async function mutate(original, action) {
+        if (state.busy || state.access !== 'ready' || ctx.connection.state.getSnapshot() !== 'connected') return;
+        if (!sameQueuedText(original, current(original.id))) {
+          publish({ notice: queueResults.changed });
+          reconcileDraft();
+          return;
+        }
+        publish({ busy: true, notice: '' });
+        const result = await call({ sessionId, kind: 'mutate', selection: original, action });
+        const key = result.kind;
+        const notice = typeof key === 'string' && Object.hasOwn(queueResults, key)
+          ? queueResults[/** @type {keyof typeof queueResults} */ (key)] : queueResults.unknown;
+        const draft = state.draft;
+        publish({ busy: false, notice, draft: action.kind !== 'edit' || draft === undefined ? draft
+          : key === 'applied' ? undefined : { ...draft, blocked: true } });
+      }
+
+      const subscriptions = [letters.subscribe(reconcileDraft), ctx.connection.state.subscribe(probe)];
+      let running = session.getSnapshot().running;
+      subscriptions.push(session.subscribe(() => {
+        const nextRunning = session.getSnapshot().running;
+        if (running === nextRunning) return;
+        running = nextRunning;
+        void probe();
+      }));
+      reconcileDraft();
+      return {
+        getSnapshot: () => state,
+        /** @param {() => void} listener */
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+        activate() {
+          active = true;
+          void probe();
+          return () => { active = false; };
+        },
+        /** @param {QueueEntry} original */
+        edit(original) {
+          if (!original.parts || state.draft || state.busy || state.access !== 'ready') return;
+          publish({ draft: { original, text: original.parts.join('\n') }, notice: '' });
+          reconcileDraft();
+        },
+        /** @param {string} text */
+        write(text) {
+          if (state.draft && !state.busy) publish({ draft: { ...state.draft, text } });
+        },
+        discard() {
+          if (!state.busy) publish({ draft: undefined, notice: '' });
+        },
+        review() {
+          const { draft, busy } = state;
+          if (!draft?.blocked || busy) return;
+          const original = current(draft.original.id);
+          if (original?.parts) publish({ draft: { original, text: draft.text }, notice: '' });
+        },
+        save() {
+          const { draft } = state;
+          if (draft === undefined || draft.blocked) return;
+          if (!nonEmpty(draft.text)) {
+            publish({ notice: '待发内容不能全为空白。' });
+          } else {
+            void mutate(draft.original, { kind: 'edit', text: draft.text });
+          }
+        },
+        /** @param {QueueEntry} original @param {Exclude<QueueAction, { kind: 'edit' }>} action */
+        change(original, action) {
+          if (!state.draft) void mutate(original, action);
+        },
+        dispose() {
+          lifetime.abort();
+          for (const unsubscribe of subscriptions) unsubscribe();
+          listeners.clear();
+        },
+      };
+    }
+
     const letterStatus = {
       accepted: 'DSH 已接收，等待收件箱确认', queued: 'DSH 已接收，等待领取', claimed: '已领取，等待写入',
       canceled: '已从队列撤回', delivered: '已写入', unknown: '当前状态待核实',
     };
+
+    /** @param {InboxTarget} target */
+    const queueLabel = target => target === 'next-step' ? '本轮下一步' : '下一轮';
 
     /** @param {StepLocation} location */
     const stepLabel = ({ turn, step }) => `第 ${turn} 轮第 ${step} 步`;
@@ -817,13 +996,32 @@ window.__ModuleLoader__.load({
       return groups;
     }
 
-    /** @param {Letter} letter @param {number} now */
-    function renderLetter(letter, now) {
-      const { id, target, text, status, postmark, responseConfirmed, observedAt, waitMs, requestId, actions } = letter;
+    /** @typedef {ReturnType<typeof manageLetters>} QueueManagement */
+    /** @typedef {ReturnType<QueueManagement['getSnapshot']>} QueueManagementState */
+
+    /** @param {string} label @param {() => void} onClick @param {boolean} [disabled] */
+    function queueButton(label, onClick, disabled = false) {
+      return createElement('button', {
+        type: 'button', onClick, disabled,
+        style: { color: 'inherit', padding: '0.1rem 0.45rem', borderRadius: '0.35rem',
+          border: '1px solid color-mix(in srgb, currentColor 25%, transparent)', opacity: disabled ? 0.55 : 1 },
+      }, label);
+    }
+
+    /** @param {Letter} letter @param {number} now @param {QueueManagement} management @param {QueueManagementState} controls */
+    function renderLetter(letter, now, management, controls) {
+      const { id, target, text, status, postmark, responseConfirmed, observedAt, waitMs, requestId, queue } = letter;
       const active = status === 'queued' || status === 'claimed';
       const wait = waitMs !== undefined ? `入队至写入 ${waitMs} ms`
         : active && observedAt !== undefined ? `距本页首次观察约 ${Math.floor(Math.max(0, now - observedAt) / 1000)} 秒` : '等待时间未知';
-      const destination = target === undefined ? undefined : target === 'next-step' ? '本轮下一步' : '下一轮';
+      const destination = target === undefined ? undefined : queueLabel(target);
+      const locked = controls.busy || controls.draft !== undefined;
+      const actions = queue === undefined || controls.access !== 'ready' ? null : createElement('div', {
+        style: { display: 'flex', alignItems: 'baseline', gap: '0.35rem', flexWrap: 'wrap', marginBlock: '0.2rem' },
+      }, queue.parts === undefined ? '含附件或其他非文本内容，已保留原条' : queueButton('编辑', () => management.edit(queue), locked),
+      queue.parts === undefined ? null : queueButton('撤回', () => management.change(queue, { kind: 'remove' }), locked),
+      controls.reorder && queue.above !== undefined ? queueButton('上移', () => management.change(queue, { kind: 'move', direction: 'above' }), locked) : null,
+      controls.reorder && queue.below !== undefined ? queueButton('下移', () => management.change(queue, { kind: 'move', direction: 'below' }), locked) : null);
       return createElement('li', {
         key: `letter:${id}`, 'data-whale-letter': id, 'data-whale-request': requestId,
         'data-whale-target': target, 'data-whale-status': status, 'data-whale-wait-ms': waitMs,
@@ -836,13 +1034,43 @@ window.__ModuleLoader__.load({
           : createElement('strong', { 'data-whale-postmark': true }, `邮戳 · 已写入${stepLabel(postmark)}`),
         ` · ${wait}`),
       postmark === undefined ? null : createElement('div', null, responseConfirmed ? '该步模型服务已响应' : '该步模型回音待确认'),
-      actions === undefined ? null : createElement('div', null, actions));
+      actions);
     }
 
-    /** @param {{ letters: Letter[] }} props */
-    function LetterList({ letters }) {
+    /** @param {{ letters: Letter[], management: QueueManagement, controls: QueueManagementState }} props */
+    function QueueEditor({ letters, management, controls }) {
+      const { draft, busy, access } = controls;
+      if (draft === undefined) return null;
+      const latest = letters.find(letter => letter.id === draft.original.id);
+      const changed = draft.blocked || !sameQueuedText(draft.original, latest?.queue);
+      const columns = { display: 'grid', gap: '0.5rem', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 11rem), 1fr))' };
+      const preserve = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0, maxHeight: '4rem', overflowY: 'auto' };
+      return createElement('section', { 'aria-label': '待发消息编辑', style: { marginBlock: '0.4rem', display: 'grid', gap: '0.35rem' } },
+        createElement('div', { style: columns },
+          createElement('div', null, createElement('strong', null, `原文 · ${queueLabel(draft.original.target)}`),
+            createElement('p', { style: preserve }, draft.original.parts?.join('\n'))),
+          createElement('div', null, createElement('strong', null, '最新状态'),
+            createElement('p', { style: preserve }, latest === undefined ? letterStatus.unknown : letterStatus[latest.status],
+              latest?.target === undefined ? '' : ` · ${queueLabel(latest.target)}`),
+            changed && latest?.queue?.parts ? createElement('p', { style: preserve }, latest.queue.parts.join('\n')) : null),
+          createElement('label', null, createElement('strong', null, '编辑草稿'), createElement('textarea', {
+            'aria-label': '编辑草稿', rows: 3, value: draft.text, readOnly: busy,
+            style: { display: 'block', width: '100%', resize: 'vertical', background: 'transparent', color: 'inherit',
+              border: '1px solid color-mix(in srgb, currentColor 35%, transparent)', borderRadius: '0.35rem', padding: '0.25rem' },
+            onChange(/** @type {{ currentTarget: HTMLTextAreaElement }} */ event) { management.write(event.currentTarget.value); },
+          }))),
+        createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '0.4rem' } },
+          queueButton('保存编辑', management.save, changed || busy || access !== 'ready'),
+          changed && latest?.queue?.parts ? queueButton('以最新原条继续', management.review, busy || access !== 'ready') : null,
+          queueButton('放弃草稿', management.discard, busy)));
+    }
+
+    /** @param {{ letters: Letter[], management: QueueManagement }} props */
+    function LetterList({ letters, management }) {
       const [open, setOpen] = useState(() => false);
       const [now, setNow] = useState(() => performance.now());
+      const controls = useSyncExternalStore(management.subscribe, management.getSnapshot);
+      useEffect(() => open ? management.activate() : undefined, [open, management]);
       const ticking = open && letters.some(({ status }) => status === 'queued' || status === 'claimed');
       useEffect(() => {
         if (!ticking) return;
@@ -850,7 +1078,14 @@ window.__ModuleLoader__.load({
         const timer = setInterval(() => setNow(performance.now()), 1000);
         return () => clearInterval(timer);
       }, [ticking]);
-      if (letters.length === 0) return null;
+      if (letters.length === 0 && controls.draft === undefined) return null;
+      let availability;
+      if (letters.some(letter => letter.status === 'queued')) {
+        if (controls.access === 'checking') availability = '正在核对队列操作权限。';
+        else if (controls.access === 'unavailable' || !letters.some(letter => letter.queue)) {
+          availability = '当前宿主或会话权限未提供可确认的队列操作。';
+        } else if (!controls.reorder) availability = '当前宿主未提供调整顺序能力。';
+      }
       return createElement('details', {
         'data-whale-letters': true, open,
       }, createElement('summary', {
@@ -859,20 +1094,23 @@ window.__ModuleLoader__.load({
           setOpen(!open);
         },
       }, `消息追踪与送达回执（${letters.length}）`),
+      availability ? createElement('p', { style: { marginBlock: '0.3rem' } }, availability) : null,
+      controls.notice ? createElement('div', { role: 'status' }, controls.notice) : null,
+      createElement(QueueEditor, { letters, management, controls }),
       createElement('ol', { style: { maxHeight: '11rem', overflowY: 'auto', margin: '0.35rem 0', paddingInlineStart: '1.6rem' } },
         ...groupLetters(letters).map(group => {
           const [first] = group;
-          if (group.length === 1 || first.postmark === undefined) return renderLetter(first, now);
+          if (group.length === 1 || first.postmark === undefined) return renderLetter(first, now, management, controls);
           const key = stepKey(first.postmark);
           return createElement('li', {
             key: `batch:${key}`, 'data-whale-batch': key, style: { paddingBlock: '0.25rem' },
           }, createElement('strong', null, `同批回执 · ${stepLabel(first.postmark)} · ${group.length} 封`),
-          createElement('ol', { style: { paddingInlineStart: '1.2rem' } }, ...group.map(letter => renderLetter(letter, now))));
+          createElement('ol', { style: { paddingInlineStart: '1.2rem' } }, ...group.map(letter => renderLetter(letter, now, management, controls))));
         })));
     }
 
-    /** @param {{ receipts?: ReturnType<typeof observeReceipts>, letters?: ReturnType<typeof observeLetters> }} props */
-    function ReceiptDock({ receipts, letters }) {
+    /** @param {{ receipts?: ReturnType<typeof observeReceipts>, letters?: ReturnType<typeof observeLetters>, management?: QueueManagement }} props */
+    function ReceiptDock({ receipts, letters, management }) {
       const source = receipts ?? unavailable;
       const receipt = useSyncExternalStore(source.subscribe, source.getSnapshot);
       const letterSource = letters ?? unavailable;
@@ -891,16 +1129,19 @@ window.__ModuleLoader__.load({
         style: label === '' ? undefined : { display: 'flex', alignItems: 'center', gap: '0.45em' },
       }, label === '' ? null : createElement('span', { 'aria-hidden': 'true' }, '🐋✉️'), label),
       receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
-      mailbox?.length ? createElement(LetterList, { letters: mailbox }) : null);
+      mailbox && management ? createElement(LetterList, { letters: mailbox, management }) : null);
     }
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
     function apply(ctx) {
-      /** @type {Map<import('./dsh-contract').SessionBinding, { receipts: ReturnType<typeof observeReceipts>, letters: ReturnType<typeof observeLetters>, stop: () => void }>} */
+      /** @type {Map<import('./dsh-contract').SessionBinding, { receipts: ReturnType<typeof observeReceipts>, letters: ReturnType<typeof observeLetters>, management: QueueManagement, stop: () => void }>} */
       const byBinding = new Map();
+      /** @type {Map<string, QueueDraft>} */
+      const drafts = new Map();
 
       ctx.effect(() => () => {
         for (const observer of byBinding.values()) observer.stop();
+        drafts.clear();
       });
 
       ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
@@ -915,12 +1156,14 @@ window.__ModuleLoader__.load({
           const input = ctx.conversation.input.for(binding.ctx).state;
           const receipts = observeReceipts(binding.session, input, ctx, sessionId);
           const letters = observeLetters(binding, ctx.connection.state);
+          const management = manageLetters(binding, ctx, letters, drafts);
           const stop = binding.ctx.effect(() => () => {
+            management.dispose();
             receipts.dispose();
             letters.dispose();
             byBinding.delete(binding);
           });
-          const observers = { receipts, letters, stop };
+          const observers = { receipts, letters, management, stop };
           byBinding.set(binding, observers);
           return observers;
         },

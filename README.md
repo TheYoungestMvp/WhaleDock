@@ -27,9 +27,15 @@ dsh --profile web --patch $whalePatch
 
 「本次计时」跟随当前浏览器里的最近一次本地提交。每条请求计时观察该消息首次写入的执行步骤。
 
-展开「消息追踪与送达回执」，可以查看本轮插话、下一轮排队和已有回执。相同文字的不同提交各有一条记录。列表标明 DSH 已接收、已领取和已写入，并提示可用的原生队列操作。
+展开「消息追踪与送达回执」，可以查看本轮插话、下一轮排队和已有回执。相同文字的不同提交各有一条记录。列表标明 DSH 已接收、已领取和已写入。
 
 列表按会话恢复。实际写入后，每条消息有一枚标明轮次和步骤的邮戳。同一会话、同一轮、同一步写入的多封信显示在同批回执中，每封信单独显示从首次确认入队到实际写入的耗时。等待期间显示距本页首次观察的约数。历史缺少入队时间时显示「等待时间未知」。
+
+## 整理待发消息
+
+宿主允许时，可以在「消息追踪与送达回执」编辑或撤回纯文本，或将消息在同一队列内上移、下移。重排保留消息标识和随附内容。含附件或其他非文本内容的原条仍在列表中独立展示。
+
+编辑时可以核对原文、最新状态和当前草稿。消息被改动、领取或无法核实时，保存会暂停。如果最新原条仍可编辑，可以核对后选「以最新原条继续」，再决定是否保存。草稿保存在当前页面内存中，可在同一标签页切换会话或重新连接后继续核对。
 
 ## 卸载与重装
 
@@ -43,4 +49,4 @@ npm run typecheck
 npm pack --dry-run
 ```
 
-工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #7 多条待发送消息追踪](docs/acceptance-issue-7.md) · [Issue #8 送达邮戳与同批回执](docs/acceptance-issue-8.md)
+工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #7 多条待发送消息追踪](docs/acceptance-issue-7.md) · [Issue #8 送达邮戳与同批回执](docs/acceptance-issue-8.md) · [Issue #12 待发消息操作](docs/acceptance-issue-12.md)

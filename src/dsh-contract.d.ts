@@ -1,4 +1,4 @@
-// The read-only subset used from DSH v0.3.0-rc.5's browser plugin contract.
+// The DSH v0.3.0-rc.5 plugin interfaces used by Whale Express.
 export interface Observable<T> {
   getSnapshot(): T;
   subscribe(listener: () => void): () => void;
@@ -29,6 +29,7 @@ interface EffectScope {
 export interface SessionBinding {
   readonly ctx: EffectScope;
   readonly session: Observable<SessionSnapshot> & {
+    readonly sessionId: string;
     readonly projections: { faceOf(key: 'inbox'): Observable<Inbox | undefined> };
   };
   readonly eventSource: Observable<SessionEventWindow>;
@@ -62,6 +63,61 @@ export interface InboxMessage {
 
 export type InboxTarget = 'next-turn' | 'next-step';
 export type Inbox = Readonly<Record<InboxTarget, readonly InboxMessage[]>>;
+
+export interface QueueSelection {
+  readonly id: string;
+  readonly target: InboxTarget;
+  readonly index: number;
+  readonly afterSeq: number;
+  readonly parts?: readonly string[];
+  readonly above?: string;
+  readonly below?: string;
+}
+
+export type QueueAction = { readonly kind: 'edit'; readonly text: string }
+  | { readonly kind: 'remove' }
+  | { readonly kind: 'move'; readonly direction: 'above' | 'below' };
+
+export type QueueRequest = { readonly sessionId: string } & (
+  { readonly kind: 'capabilities' }
+  | { readonly kind: 'mutate'; readonly selection: QueueSelection; readonly action: QueueAction }
+);
+
+export type QueueResult = { readonly kind: 'capabilities'; readonly edit: boolean; readonly reorder: boolean }
+  | { readonly kind: 'applied' | 'changed' | 'missing' | 'unknown' | 'unavailable' | 'invalid' };
+
+type RpcResult = { readonly ok: true; readonly value: unknown } | { readonly ok: false };
+
+interface HostAgent {
+  readonly session: {
+    readonly header: { readonly origin?: string };
+    readonly seq: number;
+    readEvents(from: number, to: number): Promise<readonly SessionEvent[]>;
+  };
+  readonly inbox: {
+    readonly nextTurn: readonly InboxMessage[];
+    readonly nextStep: readonly InboxMessage[];
+    splice?(target: InboxTarget, start: number, removeCount: number, inserted: InboxMessage[]): InboxMessage[];
+  };
+}
+
+export interface HostContext {
+  readonly agents: { get(sessionId: string): HostAgent | undefined };
+  readonly sessionController: {
+    resolveAgent(sessionId: string): Promise<{ agent: HostAgent } | { error: unknown }>;
+    updateQueue(request: {
+      sessionId: string;
+      itemId: string;
+      action: { kind: 'edit'; content: { type: 'text'; text: string }[] } | { kind: 'remove' };
+    }): Promise<{ accepted: true }>;
+  };
+  readonly connection: { readonly rpc: {
+    handle(channel: '/whale-express', handler: (
+      endpoint: string, payload: unknown, signal: AbortSignal, peer: { readonly principal: { readonly kind: string } },
+    ) => Promise<{ ok: true; value: QueueResult }>): () => Promise<void>;
+  } };
+  effect(start: () => () => Promise<void>): void;
+}
 
 export interface SessionEvent {
   readonly type: string;
@@ -124,7 +180,10 @@ export type SessionAddress = { readonly kind: 'session'; readonly sessionId: str
 export interface ClientContext extends EffectScope {
   on(event: 'connection/reset', listener: () => void): () => void;
   readonly sessions: { binding(id: string): SessionBinding | undefined };
-  readonly connection: { readonly state: Observable<'connected' | 'connecting' | 'disconnected' | undefined> };
+  readonly connection: {
+    readonly state: Observable<'connected' | 'connecting' | 'disconnected' | undefined>;
+    readonly rpc: { call(channel: '/whale-express', endpoint: 'queue', payload: QueueRequest, signal: AbortSignal): Promise<RpcResult> };
+  };
   readonly remote: { readonly session: {
     follow(request: {
       readonly address: SessionAddress;
