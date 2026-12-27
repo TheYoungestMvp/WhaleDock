@@ -42,7 +42,10 @@ export interface ClientContext extends EffectScope {
 }
 
 interface ReactExports {
-  createElement(type: string, props: Record<string, unknown>, ...children: unknown[]): unknown;
+  createElement(type: string, props: Record<string, unknown> | null, ...children: unknown[]): unknown;
+  createElement<Props>(type: (props: Props) => unknown, props: Props & { key?: string | number }): unknown;
+  useEffect(effect: () => () => void, dependencies: readonly unknown[]): void;
+  useState<T>(initial: () => T): [T, (value: T) => void];
   useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
 }
 
