@@ -550,7 +550,7 @@ window.__ModuleLoader__.load({
         --whale-food: light-dark(#9b6128, #ffe39c);
       }
       .whale-guide {
-        width: min(22rem, 92vw); height: auto; max-height: 85dvh; margin: auto;
+        position: fixed; inset: 0; width: min(22rem, 92vw); height: auto; max-height: 85dvh; margin: auto;
         padding: 1rem; overflow: auto; cursor: auto; font-size: 0.9rem;
       }
       .whale-guide:not([open]) { display: none; }
@@ -562,6 +562,7 @@ window.__ModuleLoader__.load({
       }
       .whale-guide-open { display: block; margin: 0.25rem 0 0 auto; }
       .whale-guide svg { display: block; width: 100%; max-height: 30dvh; }
+      .whale-guide .whale-lights { fill: light-dark(transparent, #defeff); }
       .whale-guide [data-whale-fish] { filter: drop-shadow(0 0 1px light-dark(transparent, #68edff)); }
       .whale-guide p { margin: 0.6rem 0; line-height: 1.55; }
       @media (prefers-reduced-motion: no-preference) {
@@ -617,6 +618,14 @@ window.__ModuleLoader__.load({
         createElement('path', {
           d: 'M-6 -1l2 -2m0 2 2 -2m0 2 1 -1', fill: 'none', stroke: 'var(--whale-pencil)', strokeWidth: 0.55,
         }),
+        depth === 'guide' ? createElement('g', null,
+          createElement('path', { d: 'M-6 -4 Q-3 -9 1 -8 L4 -5 Q0 -5 -6 -4Z', fill: edge }),
+          createElement('path', { d: 'M4 -3 Q2 0 5 2 M-14 -2 L-11 0 L-14 2', fill: 'none', stroke: edge, strokeWidth: 0.4 }),
+          createElement('g', { className: 'whale-lights' },
+            createElement('circle', { cx: -7, cy: 0, r: 0.45 }),
+            createElement('circle', { cx: -4, cy: -0.5, r: 0.55 }),
+            createElement('circle', { cx: -1, cy: -1, r: 0.65 }),
+            createElement('circle', { cx: 2, cy: -1.5, r: 0.75 }))) : null,
         createElement('circle', { cx: 7, cy: -1.4, r: 1.05, fill: '#14283f' }));
     }
 
@@ -826,24 +835,22 @@ window.__ModuleLoader__.load({
     /** @typedef {{ firstSeen: string, count: number }} Sighting */
     /** @typedef {import('./dsh-contract').SessionBinding['eventSource']} Events */
 
-    // Only a running turn that has admitted user input can reveal the shoal.
+    // The host starts a turn before the first step and keeps its sequence
+    // through tool calls, model retries and history replay.
     /** @param {Events} events */
     function currentEncounter(events) {
       const { entries } = events.getSnapshot();
-      let admitted = false;
       for (let i = entries.length - 1; i >= 0; i--) {
         const { event } = entries[i];
         if (event.type === 'turn/end') break;
-        if (event.type === 'user/message') admitted = true;
-        if (event.type === 'turn/start') return admitted ? event.seq : null;
+        if (event.type === 'turn/start') return event.seq;
       }
       return null;
     }
 
-    // One transaction serializes concurrent tabs. Only an opaque encounter ID
-    // and the species summary survive the session.
+    // Keep the deduplication key and species update atomic across tabs.
     /** @param {string | null} encounter @returns {Promise<Sighting | undefined>} */
-    function readGuide(encounter) {
+    function loadAndRecordSighting(encounter) {
       return new Promise((resolve, reject) => {
         const request = indexedDB.open('whale-express', 1);
         request.onupgradeneeded = () => {
@@ -883,24 +890,31 @@ window.__ModuleLoader__.load({
     /** @param {{ sessionId: string, events: Events, active: boolean }} props */
     function FishGuide({ sessionId, events, active }) {
       const dialog = useRef(/** @type {HTMLDialogElement | null} */ (null));
-      const [record, setRecord] = useState(/** @type {Sighting | undefined | null} */ (undefined));
-      const turn = useSyncExternalStore(events.subscribe, () => active ? currentEncounter(events) : null);
+      const [record, setRecord] = useState(/** @type {Sighting | undefined | null | 'loading'} */ ('loading'));
+      const turn = useSyncExternalStore(
+        listener => events.subscribe(listener),
+        () => active ? currentEncounter(events) : null,
+      );
       useEffect(() => {
         let disposed = false;
-        async function refresh() {
+        /** @param {string | null} encounter */
+        async function refresh(encounter) {
           try {
-            const encounter = turn === null ? null : JSON.stringify([sessionId, turn]);
-            const saved = await readGuide(encounter);
+            const saved = await loadAndRecordSighting(encounter);
             if (!disposed) setRecord(saved);
           } catch {
             if (!disposed) setRecord(null);
           }
         }
-        void refresh();
-        window.addEventListener('focus', refresh);
+        const reload = () => { void refresh(null); };
+        void refresh(turn === null ? null : JSON.stringify([sessionId, turn]));
+        window.addEventListener('focus', reload);
+        const guide = dialog.current;
+        guide?.addEventListener('toggle', reload);
         return () => {
           disposed = true;
-          window.removeEventListener('focus', refresh);
+          window.removeEventListener('focus', reload);
+          guide?.removeEventListener('toggle', reload);
         };
       }, [sessionId, turn]);
 
@@ -915,21 +929,25 @@ window.__ModuleLoader__.load({
         ], { duration: reduced ? 250 : 850, easing: 'ease-in-out' });
       }
 
+      const loading = record === 'loading';
+      const sighting = loading ? undefined : record;
+      const emptyMessage = loading ? '正在读取图鉴…'
+        : record === null ? '图鉴存储暂时不可用，请检查站点存储权限。' : '等待任务时，留意海面游过的鱼群。';
       return createElement('div', null,
         createElement('button', {
           type: 'button', className: 'whale-guide-open', 'aria-haspopup': 'dialog',
           onClick: () => dialog.current?.showModal(),
-        }, record ? '图鉴 · 海蓝鱼' : '生物图鉴'),
+        }, sighting ? '图鉴 · 海蓝鱼' : '生物图鉴'),
         createElement('dialog', { ref: dialog, className: 'whale-guide', 'aria-label': '生物图鉴' },
           createElement('header', null, createElement('strong', null, '生物图鉴'),
             createElement('button', { type: 'button', onClick: () => dialog.current?.close() }, '关闭图鉴')),
-          record ? createElement('article', null,
+          sighting ? createElement('article', null,
             createElement('svg', { viewBox: '-25 -11 46 22', role: 'img', 'aria-label': '海蓝鱼' }, fishArt('guide', 0)),
             createElement('header', null, createElement('strong', null, '海蓝鱼 · 常见'),
               createElement('button', { type: 'button', onClick: play }, '逗逗它')),
             createElement('p', null, '鱼的侧线能感知水流变化。邻居一转弯，身边的鱼就能察觉，整群鱼也能很快跟着转向。'),
-            createElement('p', null, '首次发现 ' + record.firstSeen + ' · 发现次数 ' + record.count))
-            : createElement('p', null, record === null ? '图鉴存储暂时不可用，请检查站点存储权限。' : '等待任务时，留意海面游过的鱼群。')));
+            createElement('p', null, '首次发现 ' + sighting.firstSeen + ' · 发现次数 ' + sighting.count))
+            : createElement('p', null, emptyMessage)));
     }
 
     /** @param {{ sessionId?: string, events?: Events, receipts?: Pick<ReturnType<typeof observeReceipts>, 'getSnapshot' | 'subscribe' | 'activity'> }} props */

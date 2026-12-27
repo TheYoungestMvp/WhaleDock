@@ -27,7 +27,7 @@ interface EffectScope {
 export interface SessionBinding {
   readonly ctx: EffectScope;
   readonly session: Observable<SessionSnapshot>;
-  readonly eventSource: Observable<{ readonly entries: readonly { readonly event: Pick<SessionEvent, 'type' | 'seq' | 'time'> }[] }>;
+  readonly eventSource: Observable<{ readonly entries: readonly { readonly event: Pick<SessionEvent, 'type' | 'seq'> }[] }>;
 }
 
 export interface ModelFailure {
