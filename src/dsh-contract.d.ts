@@ -45,6 +45,7 @@ interface ReactExports {
   createElement(type: string, props: Record<string, unknown> | null, ...children: unknown[]): unknown;
   createElement<Props>(type: (props: Props) => unknown, props: Props & { key?: string | number }): unknown;
   useEffect(effect: () => () => void, dependencies: readonly unknown[]): void;
+  useId(): string;
   useState<T>(initial: () => T): [T, (value: T) => void];
   useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
 }

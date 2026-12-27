@@ -2,7 +2,7 @@
 window.__ModuleLoader__.load({
   id: 'whale-express',
   factory(loadModule) {
-    const { createElement, useEffect, useState, useSyncExternalStore } = loadModule('react');
+    const { createElement, useEffect, useId, useState, useSyncExternalStore } = loadModule('react');
 
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').SessionSnapshot>} SessionSource */
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').InputState>} InputSource */
@@ -110,14 +110,18 @@ window.__ModuleLoader__.load({
         font-variant-numeric: tabular-nums;
       }
       .whale-express-art {
-        --whale-body: light-dark(#427da7, #355db6);
-        --whale-belly: light-dark(#f5ebd3, #c3dcfe);
+        --whale-back-light: light-dark(#80adbf, #79b6f0);
+        --whale-back: light-dark(#467ea3, #385eb5);
+        --whale-shadow: light-dark(#325e83, #192c68);
+        --whale-belly: light-dark(#f5ebd3, #a0b6de);
+        --whale-letter-light: light-dark(#f7eedb, #ffe2a1);
         --whale-ink: light-dark(#2c5676, #82ecff);
         --whale-wash: light-dark(#91b9cb, #6596ec);
         --whale-cap: light-dark(#23446a, #1b2963);
         --whale-reef: light-dark(#87b4a3, #5574cb);
         --whale-coral: light-dark(#c8868e, #b695f9);
         --whale-bubble: light-dark(#3d807e, #8bf2f8);
+        --whale-grain: light-dark(#4d53655c, transparent);
         flex: 0 0 auto;
         width: min(7.5rem, 36%);
         height: auto;
@@ -126,6 +130,9 @@ window.__ModuleLoader__.load({
         background:
           radial-gradient(ellipse at 26% 0%, light-dark(#fff9e8, #3666b5), transparent 68%),
           linear-gradient(155deg, light-dark(#e7f4e7, #132851), light-dark(#acd8cf, #10152f));
+      }
+      .whale-express-art .bubble {
+        filter: drop-shadow(0 0 2px light-dark(transparent, #84eeff));
       }
       .whale-express-art .courier {
         filter: drop-shadow(0 0 4px light-dark(transparent, #4799eb99));
@@ -175,38 +182,64 @@ window.__ModuleLoader__.load({
         .whale-express-art .courier,
         .whale-express-art .tail,
         .whale-express-art .fin { animation: none; }
-        [data-whale-express="submitting"] .whale-express-art .courier,
-        [data-whale-express="accepted"] .whale-express-art .courier { animation: none; }
       }
     `;
 
-    const courierArt = `
+    /** @param {string} id */
+    function drawCourier(id) {
+      return `
+      <defs>
+        <linearGradient id="${id}-back" x2=".3" y2="1">
+          <stop stop-color="var(--whale-back-light)"/>
+          <stop offset=".29" stop-color="var(--whale-back)"/>
+          <stop offset="1" stop-color="var(--whale-shadow)"/>
+        </linearGradient>
+        <radialGradient id="${id}-belly" cx=".91" cy=".05" r=".72">
+          <stop stop-color="var(--whale-letter-light)"/>
+          <stop offset="1" stop-color="var(--whale-belly)"/>
+        </radialGradient>
+        <linearGradient id="${id}-water" x2="1" y2="1">
+          <stop stop-color="var(--whale-bubble)" stop-opacity=".22"/>
+          <stop offset="1" stop-color="var(--whale-bubble)" stop-opacity="0"/>
+        </linearGradient>
+        <filter id="${id}-paper">
+          <feTurbulence type="fractalNoise" baseFrequency=".82" numOctaves="3" seed="6"/>
+          <feColorMatrix type="saturate" values="0"/>
+          <feComposite in2="SourceGraphic" operator="in"/>
+        </filter>
+      </defs>
+      <path d="M8 0 H19 L52 54 H45Z M26 0 H31 L68 53 H61Z" fill="url(#${id}-water)"/>
+      <path d="M0 45 Q18 40 31 47 Q41 53 58 47 T88 50 T120 43 V58 H0Z"
+        fill="var(--whale-reef)" opacity=".15"/>
       <path d="M0 47 Q20 42 36 49 T75 50 T120 45 V58 H0Z" fill="var(--whale-reef)" opacity=".35"/>
       <path d="M12 57 Q16 48 10 44 M15 57 Q19 51 22 50 M108 57 Q102 48 105 44
                M109 57 Q108 50 115 45 M111 57 Q114 52 118 52"
         fill="none" stroke="var(--whale-coral)" stroke-width="1.35" stroke-linecap="round"/>
-      <g stroke="var(--whale-bubble)" fill="none" opacity=".65">
+      <g class="bubble" stroke="var(--whale-bubble)" fill="none" opacity=".65">
         <circle cx="14" cy="24" r="2.6"/><circle cx="21" cy="16" r="1.25"/>
         <circle cx="103" cy="16" r="2"/><circle cx="111" cy="10" r=".8"/>
+        <path d="M9 34h.3m28 8h.4m59-31h.3m16 27h.3m-17 8h.4" stroke-linecap="round"/>
       </g>
       <g class="courier" stroke="var(--whale-ink)" stroke-width="1.25" stroke-linejoin="round">
-        <path class="tail" fill="var(--whale-body)"
+        <path class="tail" fill="url(#${id}-back)"
           d="M43 34 C33 37 28 31 25 26 C18 27 13 22 14 17
              C20 16 24 19 26 21 C27 16 31 13 36 14 C38 20 34 25 31 26 C34 30 40 28 44 28Z"/>
-        <path fill="var(--whale-body)"
+        <path fill="url(#${id}-back)"
           d="M33 31 C41 33 40 22 49 18 C58 11 74 11 84 17 C93 22 97 32 91 38
              C85 45 69 47 55 43 C45 40 40 36 33 33Z"/>
-        <path fill="var(--whale-belly)" stroke="none"
+        <path fill="url(#${id}-belly)" stroke="none"
           d="M45 35 C56 39 65 40 77 37 C82 36 88 31 93 33 C92 40 80 45 67 44 C56 44 49 41 45 35Z"/>
         <path d="M49 23 Q58 16 69 16 M54 23 Q61 19 66 19"
           fill="none" stroke="var(--whale-wash)" stroke-linecap="round" opacity=".88"/>
+        <path d="M43 31l4-3m-1 5l5-4m-1 5l4-3m16 10l3-2m1 3l3-2"
+          fill="none" stroke="var(--whale-wash)" stroke-width=".6" stroke-linecap="round" opacity=".6"/>
         <path d="M56 17 Q55 11 60 7 Q68 4 74 10 L75 14 Q77 14 80 15
              Q79 18 73 17 L58 19Z" fill="var(--whale-cap)"/>
         <circle cx="70" cy="12" r="1.9" fill="#ffc658" stroke="none"/>
         <ellipse cx="78.5" cy="24" rx="2.3" ry="2.6" fill="#142440" stroke="none"/>
         <circle cx="79.1" cy="23.3" r=".8" fill="#fff8e6" stroke="none"/>
         <ellipse cx="76" cy="29" rx="3.6" ry="1.7" fill="#f1a6a6" stroke="none"/>
-        <path class="fin" fill="var(--whale-body)"
+        <path class="fin" fill="url(#${id}-back)"
           d="M61 31 Q67 34 64 38 Q61 42 54 42 Q53 38 57 34"/>
         <g class="letter" transform="rotate(12 88 32)" stroke="#935c2d" stroke-width=".9">
           <rect x="87" y="30" width="17" height="12" rx="1.6" fill="#ffd15e"/>
@@ -215,13 +248,31 @@ window.__ModuleLoader__.load({
         </g>
         <path d="M83 31 Q86 34 89 31" fill="none" stroke="#253354" stroke-linecap="round"/>
       </g>
-    `;
+      <rect width="120" height="58" fill="var(--whale-grain)" filter="url(#${id}-paper)"/>
+      `;
+    }
+
+    function Courier() {
+      const id = useId();
+      // Preserve the SVG descendants and their animation timelines on receipt updates.
+      const [art] = useState(() => ({ __html: drawCourier(id) }));
+      return createElement('svg', {
+        className: 'whale-express-art',
+        viewBox: '0 0 120 58',
+        width: 120,
+        height: 58,
+        'aria-hidden': 'true',
+        focusable: 'false',
+        dangerouslySetInnerHTML: art,
+      });
+    }
 
     /** @param {{ since: number }} props */
     function WaitingDuration({ since }) {
-      const [seconds, setSeconds] = useState(() => Math.floor((performance.now() - since) / 1000));
+      const elapsed = () => Math.floor((performance.now() - since) / 1000);
+      const [seconds, setSeconds] = useState(elapsed);
       useEffect(() => {
-        const timer = setInterval(() => setSeconds(Math.floor((performance.now() - since) / 1000)), 1000);
+        const timer = setInterval(() => setSeconds(elapsed()), 1000);
         return () => clearInterval(timer);
       }, [since]);
       return createElement('time', { className: 'whale-express-time', dateTime: `PT${seconds}S` }, `已等待 ${seconds} 秒`);
@@ -235,15 +286,7 @@ window.__ModuleLoader__.load({
       const waitingSince = receipt?.stage === 'accepted' ? receipt.waitingSince : undefined;
       return createElement('div', {
         'data-whale-express': receipts === undefined ? 'unavailable' : receipt?.stage ?? 'idle',
-      }, receipts === undefined ? null : createElement('svg', {
-        className: 'whale-express-art',
-        viewBox: '0 0 120 58',
-        width: 120,
-        height: 58,
-        'aria-hidden': 'true',
-        focusable: 'false',
-        dangerouslySetInnerHTML: { __html: courierArt },
-      }), createElement('div', null,
+      }, receipts === undefined ? null : createElement(Courier, {}), createElement('div', null,
         createElement('div', { role: 'status', 'aria-atomic': 'true' }, label),
         waitingSince === undefined ? null : createElement(WaitingDuration, { key: waitingSince, since: waitingSince }),
       ));
