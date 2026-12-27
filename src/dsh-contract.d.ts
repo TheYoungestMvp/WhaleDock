@@ -18,6 +18,8 @@ export interface SessionSnapshot {
 
 export interface InputState {
   readonly phase: 'plain' | 'adjudicating' | 'claimed' | 'submitting' | 'sending';
+  readonly draft: string;
+  readonly draftRev: number;
 }
 
 interface EffectScope {
@@ -27,6 +29,7 @@ interface EffectScope {
 export interface SessionBinding {
   readonly ctx: EffectScope;
   readonly session: Observable<SessionSnapshot>;
+  readonly eventSource: Observable<SessionEventWindow>;
 }
 
 export interface ModelFailure {
@@ -61,12 +64,32 @@ export interface SessionEvent {
   readonly data: {
     readonly turn?: number;
     readonly step?: number;
+    readonly reason?: { readonly kind: string };
+    readonly target?: 'next-turn' | 'next-step';
+    readonly removedCount?: number;
+    readonly callId?: string;
+    readonly attemptId?: string;
+    readonly chunk?: ModelChunk;
     readonly source?: MessageIdentity['source'];
     readonly inserted?: readonly MessageIdentity[];
     readonly stream?: readonly StreamRecord[];
-    readonly message?: { readonly content?: readonly { readonly type: string; readonly text?: string; readonly name?: string }[] };
+    readonly message?: {
+      readonly toolCallId?: string;
+      readonly content?: readonly { readonly type: string; readonly text?: string; readonly name?: string }[];
+    };
     readonly interrupted?: boolean;
   };
+}
+
+interface SessionEventEntry {
+  readonly event: SessionEvent;
+}
+
+interface SessionEventWindow {
+  readonly entries: readonly SessionEventEntry[];
+  readonly change:
+    | { readonly kind: 'replace' | 'prepend' | 'append'; readonly entries: readonly SessionEventEntry[] }
+    | { readonly kind: 'settle-assistant'; readonly attemptId: string; readonly entry?: SessionEventEntry };
 }
 
 export interface AttemptOpening {

@@ -16,22 +16,32 @@ window.__ModuleLoader__.load({
     /** @typedef {{ turn: number, step: number, attempts: Attempt[], closed: boolean }} Step */
     /** @typedef {{ acceptedAt?: number, turn?: number, step?: number, attempts: AttemptTiming[], unavailable: boolean, closed: boolean }} Timing */
     /** @typedef {{ stage: 'submitting' | 'unconfirmed' } | { stage: 'accepted', evidence: PendingSubmission, waiting: boolean, timing?: Timing } | null} Receipt */
-    /** @typedef {{ receipt: Receipt, expanded: boolean, height: number }} DockSnapshot */
-
-    const initialDock = { receipt: null, expanded: false, height: 120 };
+    /** @typedef {{ turn: number, step?: number, waitingAt: number, bodyAttempt?: string, settledBody: boolean, steeringUntil?: number, tools: Map<string, number> }} OceanTask */
+    /** @typedef {{ expanded: boolean, celebrating: boolean, height: number }} OceanSnapshot */
+    /** @type {OceanSnapshot} */
+    const initialOcean = { expanded: false, celebrating: false, height: 120 };
     const minOceanHeight = 64;
     const maxOceanHeight = 300;
     const transcriptReserve = 120;
+    const waitToExpand = 3000;
+    const celebrationDuration = 5000;
+    const typingPause = 1500;
+    const minimalPreference = 'whale-express:minimal';
 
     /** @param {unknown} value */
     const nonEmpty = value => typeof value === 'string' && /\S/u.test(value);
+
+    /** @param {import('./dsh-contract').ModelChunk} chunk */
+    function hasBody(chunk) {
+      return (chunk.type === 'text-delta' && nonEmpty(chunk.text))
+        || (chunk.type === 'block-end' && chunk.block?.type === 'text' && nonEmpty(chunk.block.text));
+    }
 
     /** @param {OutputTimes} times @param {import('./dsh-contract').ModelChunk} chunk @param {number} at @param {boolean} visible */
     function recordOutput(times, chunk, at, visible) {
       if (!Number.isSafeInteger(at)) return;
       const block = chunk.type === 'block-end' ? chunk.block : undefined;
-      const body = (chunk.type === 'text-delta' && nonEmpty(chunk.text))
-        || (block?.type === 'text' && nonEmpty(block.text));
+      const body = hasBody(chunk);
       const output = body || (chunk.type === 'reasoning-delta' && nonEmpty(chunk.text))
         || (chunk.type === 'tool-call-delta' && (nonEmpty(chunk.name)
           || (nonEmpty(chunk.id) && nonEmpty(chunk.argumentsDelta))))
@@ -349,35 +359,29 @@ window.__ModuleLoader__.load({
       /** @type {readonly PendingSubmission[]} */
       let previousEchoes = [];
       let wasSending = false;
-      let wasActive = false;
-      /** @type {'automatic' | 'collapsed' | undefined} */
-      let pendingOceanExpansion;
-      /** @type {DockSnapshot} */
-      let dock = initialDock;
+      /** @type {Receipt} */
+      let receipt = null;
       /** @type {ReturnType<typeof followRequest> | undefined} */
       let follower;
       let lastTiming = '';
 
-      /** @param {Partial<DockSnapshot>} changes */
-      function publish(changes) {
-        const next = { ...dock, ...changes };
-        if (next.receipt === dock.receipt && next.expanded === dock.expanded && next.height === dock.height) return;
-        dock = next;
+      /** @param {Receipt} next */
+      function publish(next) {
+        if (next === receipt) return;
+        receipt = next;
         for (const listener of listeners) listener();
       }
 
       function publishTiming() {
-        const { receipt } = dock;
         if (receipt?.stage !== 'accepted' || follower === undefined) return;
         const timing = follower.snapshot();
         const serialized = JSON.stringify(timing);
         if (serialized === lastTiming) return;
         lastTiming = serialized;
-        publish({ receipt: { ...receipt, timing } });
+        publish({ ...receipt, timing });
       }
 
       function update() {
-        const { receipt } = dock;
         const snapshot = session.getSnapshot();
         const sending = input.getSnapshot().phase === 'sending';
         const turnPending = snapshot.awaitingFirstTurn || snapshot.running;
@@ -394,7 +398,6 @@ window.__ModuleLoader__.load({
 
         let next = receipt;
         if (sending && !wasSending) {
-          if (!turnPending) pendingOceanExpansion = 'automatic';
           follower?.dispose();
           lastTiming = '';
           follower = followRequest(ctx, snapshot.subagent?.address ?? { kind: 'session', sessionId }, publishTiming);
@@ -416,14 +419,8 @@ window.__ModuleLoader__.load({
         } else if (receipt?.stage === 'accepted' && receipt.waiting && !turnPending) {
           next = { ...receipt, waiting: false };
         }
-        // A user can collapse the ocean while the local send still awaits its
-        // first foreground status. Carry that choice into the corresponding work.
-        const started = turnPending && !wasActive;
-        const expanded = dock.expanded || (started && pendingOceanExpansion !== 'collapsed');
-        if (started) pendingOceanExpansion = undefined;
-        wasActive = turnPending;
         wasSending = sending;
-        publish({ receipt: next, expanded });
+        publish(next);
         publishTiming();
       }
 
@@ -431,14 +428,7 @@ window.__ModuleLoader__.load({
       const unsubscribeSession = session.subscribe(update);
       update();
       return {
-        getSnapshot: () => dock,
-        toggleOcean() {
-          const expanded = !dock.expanded;
-          if (pendingOceanExpansion !== undefined) pendingOceanExpansion = expanded ? 'automatic' : 'collapsed';
-          publish({ expanded });
-        },
-        /** @param {number} height */
-        resizeOcean: height => publish({ height }),
+        getSnapshot: () => receipt,
         /** @param {() => void} listener */
         subscribe(listener) {
           listeners.add(listener);
@@ -448,6 +438,264 @@ window.__ModuleLoader__.load({
           unsubscribeInput();
           unsubscribeSession();
           follower?.dispose();
+          listeners.clear();
+        },
+      };
+    }
+
+    function oceanPreferences() {
+      /** @type {Set<() => void>} */
+      const listeners = new Set();
+      const readMinimal = () => {
+        try { return localStorage.getItem(minimalPreference) === 'true'; } catch { return false; }
+      };
+      let state = { minimal: readMinimal(), sleeping: false };
+
+      /** @param {typeof state} next */
+      function publish(next) {
+        if (next.minimal === state.minimal && next.sleeping === state.sleeping) return;
+        state = next;
+        for (const listener of listeners) listener();
+      }
+
+      /** @param {StorageEvent} event */
+      function sync(event) {
+        if (event.key === minimalPreference || event.key === null) publish({ ...state, minimal: readMinimal() });
+      }
+
+      return {
+        getSnapshot: () => state,
+        /** @param {() => void} listener */
+        subscribe(listener) {
+          if (listeners.size === 0) window.addEventListener('storage', sync);
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+            if (listeners.size === 0) window.removeEventListener('storage', sync);
+          };
+        },
+        toggleMinimal() {
+          const minimal = !state.minimal;
+          try { localStorage.setItem(minimalPreference, String(minimal)); } catch { /* local preference still works */ }
+          publish({ ...state, minimal });
+        },
+        toggleSleep: () => publish({ ...state, sleeping: !state.sleeping }),
+      };
+    }
+
+    /** @param {import('./dsh-contract').SessionBinding} binding @param {InputSource} input @param {ReturnType<typeof oceanPreferences>} preferences */
+    function observeOcean({ session, eventSource }, input, preferences) {
+      /** @type {Set<() => void>} */
+      const listeners = new Set();
+      /** @type {OceanTask | undefined} */
+      let task;
+      /** @type {{ expanded: boolean, turn: number | undefined } | undefined} */
+      let manual;
+      let ocean = initialOcean;
+      let height = initialOcean.height;
+      let awaitingAt = 0;
+      let typingUntil = 0;
+      let celebrationUntil = 0;
+      let views = 0;
+      /** @type {(() => void) | undefined} */
+      let unsubscribePreferences;
+      /** @type {number | undefined} */
+      let timer;
+      let refreshAt = Infinity;
+      let previousInput = input.getSnapshot();
+
+      function refresh() {
+        const now = Date.now();
+        const { minimal, sleeping } = preferences.getSnapshot();
+        let expanded = false;
+        let celebrating = false;
+        let nextRefresh = Infinity;
+
+        if (views > 0 && !document.hidden && !minimal && !sleeping) {
+          const typing = now < typingUntil;
+          const completed = now < celebrationUntil;
+          const active = session.getSnapshot().running ? task : undefined;
+          const streaming = active?.bodyAttempt !== undefined;
+          const body = active?.settledBody || streaming;
+          const toolStarted = active?.tools.values().next().value;
+          const waitingAt = body ? toolStarted : active?.waitingAt ?? (awaitingAt || undefined);
+          const due = waitingAt === undefined ? Infinity : waitingAt + waitToExpand;
+          const steeringUntil = active?.steeringUntil ?? 0;
+          if (manual !== undefined) {
+            expanded = manual.expanded;
+          } else if (typing) {
+            nextRefresh = typingUntil;
+          } else {
+            const waiting = now >= due;
+            const steering = !streaming && now < steeringUntil;
+            expanded = completed || waiting || steering;
+            if (!waiting) nextRefresh = steering ? Math.min(due, steeringUntil) : due;
+          }
+          celebrating = expanded && completed && !typing;
+          if (completed) nextRefresh = Math.min(nextRefresh, celebrationUntil);
+        }
+
+        if (nextRefresh !== refreshAt) {
+          window.clearTimeout(timer);
+          refreshAt = nextRefresh;
+          if (nextRefresh < Infinity) timer = window.setTimeout(() => {
+            refreshAt = Infinity;
+            refresh();
+          }, Math.max(0, nextRefresh - now));
+        }
+        if (expanded === ocean.expanded && celebrating === ocean.celebrating && height === ocean.height) return;
+        ocean = { expanded, celebrating, height };
+        for (const listener of listeners) listener();
+      }
+
+      /** @param {SessionEvent} event @param {boolean} replay */
+      function readEvent({ type, time, data }, replay) {
+        const at = Math.min(time, Date.now());
+        if (data.turn !== undefined && (type === 'turn/start' || (replay && task === undefined && type === 'step/start'))) {
+          if (manual?.turn !== undefined && manual.turn !== data.turn) manual = undefined;
+          if (manual !== undefined) manual.turn = data.turn;
+          const waitingAt = awaitingAt === 0 ? at : Math.min(at, awaitingAt);
+          task = { turn: data.turn, waitingAt, settledBody: false, tools: new Map() };
+          awaitingAt = 0;
+          celebrationUntil = 0;
+          if (type === 'turn/start') return;
+        }
+        if (type === 'agent/inbox/spliced' && task !== undefined && data.target === 'next-step') {
+          if (data.inserted?.some(message => message.source?.kind === 'user')) task.steeringUntil = at + waitToExpand;
+          else if (data.removedCount) task.steeringUntil = undefined;
+          return;
+        }
+        if (task === undefined || task.turn !== data.turn) return;
+        if (type === 'turn/end') {
+          task = undefined;
+          celebrationUntil = !replay && data.reason?.kind === 'completed' && manual?.expanded !== false
+            ? at + celebrationDuration : 0;
+          if (manual?.turn === data.turn) manual = undefined;
+          return;
+        }
+        if (type === 'step/start') {
+          if (task.step !== undefined) task.waitingAt = at;
+          task.step = data.step;
+          task.steeringUntil = undefined;
+          task.settledBody = false;
+          task.bodyAttempt = undefined;
+          task.tools.clear();
+        } else if (data.step === task.step) {
+          if (type === 'assistant/live-chunk' && !task.settledBody && data.chunk !== undefined && hasBody(data.chunk)) {
+            task.bodyAttempt = data.attemptId;
+          } else if (type === 'assistant/message' && !data.interrupted) {
+            task.settledBody = data.message?.content?.some(block => block.type === 'text' && nonEmpty(block.text)) === true;
+          } else if (type === 'tool/call' && data.callId !== undefined) {
+            task.tools.set(data.callId, at);
+          } else if (type === 'tool/result' && data.message?.toolCallId !== undefined) {
+            task.tools.delete(data.message.toolCallId);
+          }
+        }
+      }
+
+      function updateEvents() {
+        const snapshot = eventSource.getSnapshot();
+        const { change } = snapshot;
+        if (change.kind === 'prepend') return;
+        if (change.kind === 'settle-assistant') {
+          if (task !== undefined && task.bodyAttempt === change.attemptId) task.bodyAttempt = undefined;
+          if (change.entry !== undefined) readEvent(change.entry.event, false);
+        } else if (change.kind === 'append') {
+          for (const { event } of change.entries) readEvent(event, false);
+        } else {
+          restoreTask(snapshot.entries);
+        }
+        refresh();
+      }
+
+      /** @param {import('./dsh-contract').SessionEventWindow['entries']} entries */
+      function restoreTask(entries) {
+        const previous = task;
+        task = undefined;
+        const boundary = entries.findLastIndex(({ event }) => event.type === 'turn/start' || event.type === 'turn/end');
+        const latest = entries[boundary]?.event;
+        if (latest?.type === 'turn/end' && previous !== undefined && previous.turn === latest.data.turn) {
+          task = previous;
+          readEvent(latest, false);
+        }
+        for (const { event } of entries.slice(Math.max(0, boundary))) {
+          readEvent(event, true);
+        }
+      }
+
+      function updateInput() {
+        const state = input.getSnapshot();
+        if (state.phase === 'sending' && previousInput.phase !== 'sending') {
+          typingUntil = 0;
+          celebrationUntil = 0;
+        } else if (previousInput.phase === 'sending' && state.phase !== 'sending') {
+          const current = session.getSnapshot();
+          if (manual?.expanded === false && manual.turn === undefined && !current.running && !current.awaitingFirstTurn
+            && !current.pendingSubmissions.some(echo => echo.placement === 'transcript')) manual = undefined;
+        } else if (state.draftRev !== previousInput.draftRev && state.phase !== 'sending') {
+          typingUntil = state.draft ? Date.now() + typingPause : 0;
+        }
+        previousInput = state;
+        updateSession();
+      }
+
+      function updateSession() {
+        const { awaitingFirstTurn, running } = session.getSnapshot();
+        if (awaitingFirstTurn || (!running && task === undefined && previousInput.phase === 'sending')) {
+          awaitingAt ||= Date.now();
+        } else if (!running && task === undefined) {
+          awaitingAt = 0;
+        }
+        refresh();
+      }
+
+      const unsubscribeEvents = eventSource.subscribe(updateEvents);
+      const unsubscribeInput = input.subscribe(updateInput);
+      const unsubscribeSession = session.subscribe(updateSession);
+      restoreTask(eventSource.getSnapshot().entries);
+      updateSession();
+
+      return {
+        getSnapshot: () => ocean,
+        /** @param {() => void} listener */
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+        mount() {
+          if (views++ === 0) {
+            document.addEventListener('visibilitychange', refresh);
+            unsubscribePreferences = preferences.subscribe(refresh);
+          }
+          refresh();
+          return () => {
+            if (--views === 0) {
+              document.removeEventListener('visibilitychange', refresh);
+              unsubscribePreferences?.();
+              unsubscribePreferences = undefined;
+            }
+            refresh();
+          };
+        },
+        toggle() {
+          const expanded = !ocean.expanded;
+          const submitting = previousInput.phase === 'sending' || awaitingAt !== 0;
+          if (!expanded) celebrationUntil = 0;
+          manual = expanded || task !== undefined || submitting ? { expanded, turn: task?.turn } : undefined;
+          refresh();
+        },
+        /** @param {number} nextHeight */
+        resize(nextHeight) {
+          height = nextHeight;
+          refresh();
+        },
+        dispose() {
+          window.clearTimeout(timer);
+          document.removeEventListener('visibilitychange', refresh);
+          unsubscribePreferences?.();
+          unsubscribeEvents();
+          unsubscribeInput();
+          unsubscribeSession();
           listeners.clear();
         },
       };
@@ -506,11 +754,10 @@ window.__ModuleLoader__.load({
     /** @param {{ timing?: Timing }} props */
     function TimingDetails({ timing }) {
       const started = timing?.acceptedAt;
-      return createElement('details', {
+      return createElement('div', {
         'data-whale-timing': true,
         style: { maxHeight: 'min(10rem, 24dvh)', overflowY: 'auto' },
       },
-        createElement('summary', null, '本次计时'),
         createElement('p', null, '回音和正文耗时从 DSH 首次确认入队起算。调用启动使用本页从原生提交起观测到的时间。'),
         createElement('p', { 'data-whale-accepted': started ?? '' },
           started === undefined ? 'DSH 已接收 · 受理时刻不可确认' : `DSH 受理 ${clock(started)}（计时起点）`),
@@ -535,17 +782,25 @@ window.__ModuleLoader__.load({
           : createElement('p', null, timing?.closed ? '该步未取得模型调用记录。' : '等待可关联的模型调用记录。'));
     }
 
-    const unavailable = {
+    const noReceipt = {
       subscribe: () => () => {},
-      getSnapshot: () => initialDock,
+      getSnapshot: () => null,
     };
+    const noOcean = { ...noReceipt, getSnapshot: () => initialOcean };
 
-    /** @param {{ id: string, oceanRef: { current: HTMLDivElement | null }, expanded: boolean, height: number, heightLimit: number, resize: (height: number) => void }} props */
-    function Ocean({ id, oceanRef, expanded, height, heightLimit, resize }) {
+    /** @param {{ id: string, oceanRef: { current: HTMLDivElement | null }, toggleRef: { current: HTMLButtonElement | null }, celebrating: boolean, height: number, heightLimit: number, resize: (height: number) => void }} props */
+    function Ocean({ id, oceanRef, toggleRef, celebrating, height, heightLimit, resize }) {
       const drag = useRef(/** @type {{ pointer: number, y: number, height: number } | null} */ (null));
       const minimum = Math.min(minOceanHeight, Math.max(24, Math.floor(heightLimit / 2)));
       const visibleHeight = Math.min(Math.max(height, minimum), heightLimit);
       const resizable = heightLimit > minimum;
+
+      useLayoutEffect(() => {
+        const panel = oceanRef.current;
+        return () => {
+          if (!document.hidden && panel?.contains(document.activeElement)) toggleRef.current?.focus({ preventScroll: true });
+        };
+      }, [oceanRef, toggleRef]);
 
       /** @param {number} next */
       function resizeTo(next) {
@@ -554,15 +809,18 @@ window.__ModuleLoader__.load({
       }
 
       return createElement('div', {
-        id, ref: oceanRef, hidden: !expanded, 'data-whale-ocean': '',
+        id, ref: oceanRef, 'data-whale-ocean': '',
         style: {
           position: 'relative', height: visibleHeight, overflow: 'hidden', borderRadius: '0.5rem',
           color: '#e6f7fb', background: 'linear-gradient(#317d92, #164a68 65%, #123953)',
         },
-      }, createElement('div', {
+      }, celebrating ? createElement('style', null,
+        '@keyframes whale-express-celebrate { 50% { transform: translateY(-0.3em) rotate(-8deg); } }'
+        + '@media (prefers-reduced-motion: no-preference) { [data-whale-celebration] { animation: whale-express-celebrate 650ms ease-in-out 2; } }') : null,
+      createElement('div', {
         'aria-hidden': 'true',
         style: { height: '100%', display: 'grid', placeItems: 'center', fontSize: '1.85rem' },
-      }, '🐋'),
+      }, celebrating ? createElement('span', { 'data-whale-celebration': '' }, '🐋✨') : '🐋'),
       createElement('div', {
         role: 'separator', tabIndex: 0, 'aria-label': '调整海洋高度', 'aria-orientation': 'horizontal',
         'aria-valuemin': minimum, 'aria-valuemax': heightLimit, 'aria-valuenow': visibleHeight,
@@ -604,15 +862,32 @@ window.__ModuleLoader__.load({
       })));
     }
 
-    /** @param {{ receipts?: ReturnType<typeof observeReceipts> }} props */
-    function ReceiptDock({ receipts }) {
-      const source = receipts ?? unavailable;
-      const { receipt, expanded, height } = useSyncExternalStore(source.subscribe, source.getSnapshot);
+    const dockButtonStyle = { font: 'inherit', color: 'inherit', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 };
+    const pressedButtonStyle = { ...dockButtonStyle, background: 'color-mix(in srgb, currentColor 14%, transparent)', borderRadius: '0.25rem' };
+    /** @param {PointerEvent} event */
+    const keepComposerFocus = event => event.preventDefault();
+
+    /** @param {{ receipts?: ReturnType<typeof observeReceipts>, ocean?: ReturnType<typeof observeOcean>, preferences: ReturnType<typeof oceanPreferences> }} props */
+    function ReceiptDock({ receipts, ocean, preferences }) {
+      const source = receipts ?? noReceipt;
+      const oceanSource = ocean ?? noOcean;
+      const receipt = useSyncExternalStore(source.subscribe, source.getSnapshot);
+      const { expanded, celebrating, height } = useSyncExternalStore(oceanSource.subscribe, oceanSource.getSnapshot);
+      const { minimal, sleeping } = useSyncExternalStore(preferences.subscribe, preferences.getSnapshot);
       const label = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt) || '小鲸快递';
+      const status = celebrating ? '本轮已完成' : label;
       const dockRef = useRef(/** @type {HTMLDivElement | null} */ (null));
       const oceanRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+      const toggleRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
       const oceanId = useId();
+      const timingId = useId();
+      const [timingOpen, setTimingOpen] = useState(false);
       const [heightLimit, setHeightLimit] = useState(maxOceanHeight);
+      const oceanVisible = ocean !== undefined && expanded && heightLimit > 0;
+      const statusWraps = receipt?.stage === 'unconfirmed' && !minimal;
+
+      useLayoutEffect(() => ocean?.mount(), [ocean]);
+      useLayoutEffect(() => { setTimingOpen(false); }, [receipts, receipt?.stage]);
 
       useLayoutEffect(() => {
         const root = dockRef.current;
@@ -686,25 +961,41 @@ window.__ModuleLoader__.load({
           overflowWrap: 'anywhere',
         },
       }, createElement('div', {
-        style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.2em 0.65em', minWidth: 0 },
+        style: { display: 'flex', alignItems: 'center', gap: '0.55em', minHeight: 24, minWidth: 0 },
       }, createElement('div', {
-        role: 'status', 'aria-atomic': 'true', style: { minWidth: 0 },
-      }, createElement('span', { 'aria-hidden': 'true' }, '🐋✉️ '), label),
-      receipts === undefined ? null : createElement('button', {
-        type: 'button', 'aria-expanded': expanded, 'aria-controls': oceanId, onClick: receipts.toggleOcean,
-        /** @param {PointerEvent} event */
-        onPointerDown: event => event.preventDefault(),
-        style: { font: 'inherit', color: 'inherit', cursor: 'pointer' },
-      }, expanded ? '收起海洋' : '展开海洋')),
-      receipts === undefined ? null : createElement(Ocean, {
-        id: oceanId, oceanRef, expanded, height, heightLimit, resize: receipts.resizeOcean,
-      }),
-      receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null);
+        role: 'status', 'aria-atomic': 'true', title: status,
+        style: {
+          flex: '1 1 5em', minWidth: 0, whiteSpace: statusWraps ? 'normal' : 'nowrap',
+          overflow: 'hidden', textOverflow: 'ellipsis',
+        },
+      }, status),
+      receipt?.stage === 'accepted' ? createElement('button', {
+        type: 'button', 'aria-expanded': timingOpen, 'aria-controls': timingOpen ? timingId : undefined,
+        onClick: () => setTimingOpen(!timingOpen), onPointerDown: keepComposerFocus, style: dockButtonStyle,
+      }, '本次计时') : null,
+      ocean === undefined || minimal || sleeping ? null : createElement('button', {
+        ref: toggleRef, type: 'button', 'aria-expanded': oceanVisible, 'aria-controls': oceanVisible ? oceanId : undefined,
+        onClick: ocean.toggle, onPointerDown: keepComposerFocus, style: dockButtonStyle,
+      }, expanded ? '收起海洋' : '展开海洋'),
+      ocean === undefined ? null : createElement('button', {
+        type: 'button', 'aria-pressed': minimal, onClick: preferences.toggleMinimal,
+        onPointerDown: keepComposerFocus, style: minimal ? pressedButtonStyle : dockButtonStyle,
+      }, '极简模式'),
+      ocean === undefined ? null : createElement('button', {
+        type: 'button', 'aria-pressed': sleeping, onClick: preferences.toggleSleep,
+        onPointerDown: keepComposerFocus, style: sleeping ? pressedButtonStyle : dockButtonStyle,
+      }, '临时休眠')),
+      oceanVisible ? createElement(Ocean, {
+        id: oceanId, oceanRef, toggleRef, celebrating, height, heightLimit, resize: ocean.resize,
+      }) : null,
+      receipt?.stage === 'accepted' && timingOpen ? createElement('div', { id: timingId },
+        createElement('p', null, label), createElement(TimingDetails, { timing: receipt.timing })) : null);
     }
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
     function apply(ctx) {
-      /** @type {Map<import('./dsh-contract').SessionBinding, ReturnType<typeof observeReceipts> & { stop: () => void }>} */
+      const preferences = oceanPreferences();
+      /** @type {Map<import('./dsh-contract').SessionBinding, { receipts: ReturnType<typeof observeReceipts>, ocean: ReturnType<typeof observeOcean>, stop: () => void }>} */
       const byBinding = new Map();
 
       ctx.effect(() => () => {
@@ -716,19 +1007,20 @@ window.__ModuleLoader__.load({
         id: 'whale-express',
         inject(sessionId) {
           const binding = ctx.sessions.binding(sessionId);
-          if (binding === undefined) return {};
+          if (binding === undefined) return { preferences };
           const current = byBinding.get(binding);
-          if (current !== undefined) return { receipts: current };
+          if (current !== undefined) return { ...current, preferences };
 
           const input = ctx.conversation.input.for(binding.ctx).state;
-          const observer = observeReceipts(binding.session, input, ctx, sessionId);
+          const receipts = observeReceipts(binding.session, input, ctx, sessionId);
+          const ocean = observeOcean(binding, input, preferences);
           const stop = binding.ctx.effect(() => () => {
-            observer.dispose();
+            receipts.dispose();
+            ocean.dispose();
             byBinding.delete(binding);
           });
-          const receipts = { ...observer, stop };
-          byBinding.set(binding, receipts);
-          return { receipts };
+          byBinding.set(binding, { receipts, ocean, stop });
+          return { receipts, ocean, preferences };
         },
       }, ReceiptDock));
     }
