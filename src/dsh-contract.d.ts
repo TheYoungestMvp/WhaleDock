@@ -29,6 +29,11 @@ export interface SessionBinding {
   readonly session: Observable<SessionSnapshot>;
 }
 
+export interface ModelFailure {
+  readonly code: string;
+  readonly status?: number;
+}
+
 export interface ModelChunk {
   readonly type: string;
   readonly text?: string;
@@ -36,6 +41,7 @@ export interface ModelChunk {
   readonly name?: string;
   readonly argumentsDelta?: string;
   readonly block?: { readonly type: string; readonly text?: string; readonly name?: string };
+  readonly reason?: { readonly kind: string; readonly failure?: ModelFailure };
 }
 
 export type StreamRecord =

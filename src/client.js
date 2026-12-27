@@ -10,7 +10,8 @@ window.__ModuleLoader__.load({
     /** @typedef {import('./dsh-contract').SessionEvent} SessionEvent */
     /** @typedef {import('./dsh-contract').ClientContext} ClientContext */
     /** @typedef {{ responseAt?: number, bodyAt?: number, atSettlement?: boolean }} OutputTimes */
-    /** @typedef {OutputTimes & { startObservedMs?: number, outcome: 'running' | 'finished' | 'failed' | 'stopped' | 'unknown' }} AttemptTiming */
+    /** @typedef {keyof typeof failureGuidance} FailureKind */
+    /** @typedef {OutputTimes & { startObservedMs?: number, outcome: 'running' | 'finished' | 'failed' | 'stopped' | 'unknown', failure?: FailureKind }} AttemptTiming */
     /** @typedef {AttemptTiming & { id?: string, anchor?: number, settlementSeq?: number }} Attempt */
     /** @typedef {{ turn: number, step: number, attempts: Attempt[], closed: boolean }} Step */
     /** @typedef {{ acceptedAt?: number, turn?: number, step?: number, attempts: AttemptTiming[], unavailable: boolean, closed: boolean }} Timing */
@@ -56,12 +57,44 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const failureGuidance = {
+      credentials: ['凭据验证失败', '请在 DSH 模型设置中检查当前服务的 API Key 或登录状态。'],
+      access: ['模型服务拒绝访问', '请检查当前凭据是否有权使用所选模型。'],
+      proxy: ['代理需要认证', '请检查代理设置及其认证信息。'],
+      network: ['模型请求遇到网络错误', '请检查网络连接与模型服务地址。'],
+      rateLimit: ['模型服务限流', '请稍后重试，或检查服务的请求频率限制。'],
+      quota: ['模型服务额度不足', '请检查当前服务的余额或账户额度。'],
+      timeout: ['模型请求超时', '原因未确认。'],
+      unknown: ['模型请求失败', '原因未确认。'],
+    };
+
+    /** @param {import('./dsh-contract').ModelFailure | undefined} failure @returns {FailureKind} */
+    function classifyFailure(failure) {
+      const { code, status } = failure ?? {};
+      // Use only structured facts. Provider messages may contain credentials.
+      if (code === 'TIMEOUT' || status === 408 || status === 504) return 'timeout';
+      if (status === 407) return 'proxy';
+      if (status === 403) return 'access';
+      if (status === 401 || code === 'AUTH' || code === 'MISSING_CREDENTIAL' || code === 'INVALID_CREDENTIAL'
+        || code === 'ACCOUNT_SIGN_IN_REQUIRED' || code === 'ACCOUNT_TOKEN_INVALID') return 'credentials';
+      if (status === 402 || code === 'QUOTA' || code === 'ACCOUNT_QUOTA') return 'quota';
+      if (status === 429 || code === 'RATE_LIMIT') return 'rateLimit';
+      if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'ENETUNREACH' || code === 'EHOSTUNREACH') return 'network';
+      return 'unknown';
+    }
+
     /** @param {SessionEvent} event @returns {AttemptTiming} */
     function settledTiming(event) {
       const { stream, message, interrupted } = event.data;
       const visible = event.type === 'assistant/message';
+      const finish = stream?.findLast(record => record.type === 'chunk' && record.chunk.type === 'finish');
+      const reason = finish?.type === 'chunk' ? finish.chunk.reason : undefined;
+      /** @type {AttemptTiming['outcome']} */
+      let outcome = visible ? 'finished' : 'unknown';
+      if (interrupted || reason?.kind === 'aborted') outcome = 'stopped';
+      else if (reason?.kind === 'error') outcome = 'failed';
       /** @type {AttemptTiming} */
-      const timing = { outcome: visible ? interrupted ? 'stopped' : 'finished' : 'failed' };
+      const timing = { outcome, failure: outcome === 'failed' ? classifyFailure(reason?.failure) : undefined };
       readOutput(timing, stream ?? [], visible);
       if (visible && timing.bodyAt === undefined && Number.isSafeInteger(event.time)) {
         for (const block of message?.content ?? []) {
@@ -137,6 +170,7 @@ window.__ModuleLoader__.load({
           ? timing.bodyAt ?? attempt.bodyAt : Math.min(attempt.bodyAt, timing.bodyAt);
         attempt.atSettlement = timing.atSettlement;
         attempt.outcome = timing.outcome;
+        attempt.failure = timing.failure;
       }
 
       /** @param {SessionEvent} event @param {boolean} replay @param {boolean} [canReadAdmission] */
@@ -391,6 +425,13 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /** @param {AttemptTiming} attempt */
+    function lastPhase(attempt) {
+      if (attempt.bodyAt !== undefined) return '正文已开始';
+      if (attempt.responseAt !== undefined) return '模型服务已响应';
+      return '模型调用已启动';
+    }
+
     /** @param {Receipt} receipt */
     function labelFor(receipt) {
       if (receipt?.stage === 'submitting') return '正在提交';
@@ -399,6 +440,10 @@ window.__ModuleLoader__.load({
         const attempts = receipt.timing?.attempts ?? [];
         const current = attempts.at(-1);
         const attemptLabel = attempts.length > 1 ? ` · 第 ${attempts.length} 次调用` : '';
+        if (current?.failure !== undefined) {
+          return `DSH 已接收${attemptLabel} · ${failureGuidance[current.failure][0]} · 最后确认：${lastPhase(current)}`;
+        }
+        if (current?.outcome === 'stopped') return `DSH 已接收${attemptLabel} · 模型调用已停止 · 最后确认：${lastPhase(current)}`;
         if (current?.bodyAt !== undefined) return `DSH 已接收${attemptLabel} · 模型服务已响应 · 正文已开始`;
         if (current?.responseAt !== undefined) return `DSH 已接收${attemptLabel} · 模型服务已响应`;
         if (current?.outcome === 'running') return `DSH 已接收${attemptLabel} · 正在请求模型`;
@@ -424,7 +469,7 @@ window.__ModuleLoader__.load({
     }
 
     const attemptOutcome = {
-      running: '进行中', finished: '已完成', failed: '已结束，未形成完整回复',
+      running: '进行中', finished: '已完成', failed: '失败',
       stopped: '已停止', unknown: '结算未确认',
     };
 
@@ -440,7 +485,9 @@ window.__ModuleLoader__.load({
         timing?.turn === undefined ? null : createElement('p', null, `首次写入第 ${timing.turn} 轮第 ${timing.step} 步`),
         timing?.attempts.length ? createElement('ol', null, ...timing.attempts.map((attempt, index) =>
           createElement('li', { key: index, 'data-whale-attempt': index + 1, 'data-whale-outcome': attempt.outcome },
-            createElement('div', null, attemptOutcome[attempt.outcome]),
+            createElement('div', null, `第 ${index + 1} 次调用 · ${attemptOutcome[attempt.outcome]}`),
+            attempt.failure === undefined ? null : createElement('p', null,
+              `${failureGuidance[attempt.failure][0]}。最后确认：${lastPhase(attempt)}。${failureGuidance[attempt.failure][1]}`),
             createElement('dl', null,
               createElement('dt', null, '模型调用'),
               createElement('dd', { 'data-whale-call': attempt.startObservedMs ?? '' }, attempt.startObservedMs === undefined
