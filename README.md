@@ -23,6 +23,8 @@ dsh --profile web --patch $whalePatch
 
 展开「本次计时」查看 DSH 受理、模型调用启动、首个有效回音和首段正文。回音与正文耗时从宿主首次确认入队起算。调用启动使用当前页面观测到的时间，从原生提交起算。工具增量和有内容的推理可确认服务回音，正文时间等到首个非空正文。每次重试有独立的调用记录。宿主事件或起点缺失时，对应时间显示为不可确认。
 
+使用「展开海洋」打开面板。拖动上缘的短横条调整高度，也可以聚焦短横条后使用方向键。首次展开以 120 px 为初值，空间充足时可调至 300 px。窗口空间紧张时，海洋缩小，长草稿可在原生输入框内滚动。点「收起海洋」后，本次任务的等待和插话仍使用紧凑状态行，随时可以手动展开。
+
 回执跟随当前浏览器里的本地提交。每条回执观察该消息首次写入的执行步骤。刷新或重新打开页面后，可在 DSH 原生会话历史中查看已退休的提交回显及结果。
 
 ## 卸载与重装
@@ -37,4 +39,4 @@ npm run typecheck
 npm pack --dry-run
 ```
 
-工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md)
+工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #17 海洋面板缩放与手动收起](docs/acceptance-issue-17.md)
