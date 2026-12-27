@@ -2,7 +2,7 @@
 window.__ModuleLoader__.load({
   id: 'whale-express',
   factory(loadModule) {
-    const { createElement, useEffect, useId, useState, useSyncExternalStore } = loadModule('react');
+    const { createElement, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } = loadModule('react');
 
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').SessionSnapshot>} SessionSource */
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').InputState>} InputSource */
@@ -16,6 +16,8 @@ window.__ModuleLoader__.load({
     /** @typedef {{ turn: number, step: number, attempts: Attempt[], closed: boolean }} Step */
     /** @typedef {{ acceptedAt?: number, turn?: number, step?: number, attempts: AttemptTiming[], unavailable: boolean, closed: boolean }} Timing */
     /** @typedef {{ stage: 'submitting' | 'unconfirmed' } | { stage: 'accepted', evidence: PendingSubmission, waitingSince?: number, timing?: Timing } | null} Receipt */
+    /** @typedef {{ requestId: string, turn: number, step: number, seq: number }} Delivery */
+    /** @typedef {{ receipt: Receipt, running: boolean, delivery?: Delivery }} ReceiptView */
 
     /** @param {unknown} value */
     const nonEmpty = value => typeof value === 'string' && /\S/u.test(value);
@@ -116,8 +118,9 @@ window.__ModuleLoader__.load({
       return timing;
     }
 
-    /** @param {ClientContext} ctx @param {import('./dsh-contract').SessionAddress} address @param {() => void} changed */
-    function followRequest(ctx, address, changed) {
+    /** @param {ClientContext} ctx @param {import('./dsh-contract').SessionAddress} address
+     * @param {() => void} changed @param {() => boolean} hasPendingDeliveries */
+    function followRequest(ctx, address, changed, hasPendingDeliveries) {
       const submittedAt = performance.now();
       /** @type {Map<string, number>} */
       const acceptedTimes = new Map();
@@ -138,6 +141,7 @@ window.__ModuleLoader__.load({
       let unavailable = false;
       let closed = false;
       let disposed = false;
+      let unconfirmed = false;
       let replayFrom = Infinity;
 
       const selected = () => requestId === undefined ? undefined : admitted.get(requestId)?.step;
@@ -146,7 +150,7 @@ window.__ModuleLoader__.load({
       const findStep = (turn, step) => steps.get(`${turn}:${step}`);
 
       function finishIfDone() {
-        if (!closed && selected()?.closed) {
+        if (!closed && (unconfirmed || selected()?.closed) && !hasPendingDeliveries()) {
           closed = true;
           reader?.abort();
           disconnect();
@@ -272,8 +276,8 @@ window.__ModuleLoader__.load({
             }
           }
         }
-        finishIfDone();
         changed();
+        finishIfDone();
       }
 
       async function connect() {
@@ -309,6 +313,15 @@ window.__ModuleLoader__.load({
           requestId = id;
           finishIfDone();
         },
+        ignoreSubmission() {
+          unconfirmed = true;
+          finishIfDone();
+        },
+        /** @param {string} id @returns {Delivery | undefined} */
+        deliveryFor(id) {
+          const match = admitted.get(id);
+          if (match !== undefined) return { requestId: id, turn: match.step.turn, step: match.step.step, seq: match.seq };
+        },
         /** @returns {Timing} */
         snapshot() {
           const match = requestId === undefined ? undefined : admitted.get(requestId);
@@ -338,33 +351,47 @@ window.__ModuleLoader__.load({
       const listeners = new Set();
       /** @type {Set<string>} */
       const observedIds = new Set();
+      /** @type {Set<string>} */
+      const pendingDeliveries = new Set();
       /** @type {readonly PendingSubmission[]} */
       let previousEchoes = [];
       let wasSending = false;
       /** @type {Receipt} */
       let receipt = null;
       let running = false;
-      /** @type {{ receipt: Receipt, running: boolean }} */
+      /** @type {ReceiptView} */
       let view = { receipt, running };
       /** @type {ReturnType<typeof followRequest> | undefined} */
       let follower;
       let lastTiming = '';
 
-      /** @param {Receipt} next */
-      function publish(next) {
-        if (next === receipt && running === view.running) return;
+      /** @param {Receipt} next @param {Delivery} [delivery] */
+      function publish(next, delivery = view.delivery) {
+        if (next === receipt && running === view.running && delivery === view.delivery) return;
         receipt = next;
-        view = { receipt, running };
+        view = { receipt, running, delivery };
         for (const listener of listeners) listener();
       }
 
       function publishTiming() {
-        if (receipt?.stage !== 'accepted' || follower === undefined) return;
-        const timing = follower.snapshot();
-        const serialized = JSON.stringify(timing);
-        if (serialized === lastTiming) return;
-        lastTiming = serialized;
-        publish({ ...receipt, timing });
+        if (follower === undefined) return;
+        let delivery = view.delivery;
+        for (const id of pendingDeliveries) {
+          const match = follower.deliveryFor(id);
+          if (match === undefined) continue;
+          pendingDeliveries.delete(id);
+          if (delivery === undefined || match.seq > delivery.seq) delivery = match;
+        }
+        let next = receipt;
+        if (receipt?.stage === 'accepted') {
+          const timing = follower.snapshot();
+          const serialized = JSON.stringify(timing);
+          if (serialized !== lastTiming) {
+            lastTiming = serialized;
+            next = { ...receipt, timing };
+          }
+        }
+        publish(next, delivery);
       }
 
       function update() {
@@ -387,7 +414,8 @@ window.__ModuleLoader__.load({
         if (sending && !wasSending) {
           follower?.dispose();
           lastTiming = '';
-          follower = followRequest(ctx, snapshot.subagent?.address ?? { kind: 'session', sessionId }, publishTiming);
+          follower = followRequest(ctx, snapshot.subagent?.address ?? { kind: 'session', sessionId }, publishTiming,
+            () => pendingDeliveries.size > 0);
           next = { stage: 'submitting' };
         } else if (!sending && receipt?.stage === 'submitting') {
           const [accepted, other] = newlyAccepted;
@@ -398,11 +426,11 @@ window.__ModuleLoader__.load({
               evidence: { requestId: accepted.requestId, placement: accepted.placement },
               waitingSince: accepted.placement === 'transcript' && turnPending ? performance.now() : undefined,
             };
-          if (next.stage === 'accepted') follower?.track(next.evidence.requestId);
-          else {
-            follower?.dispose();
-            follower = undefined;
-          }
+          if (next.stage === 'accepted') {
+            const { requestId, placement } = next.evidence;
+            if (placement !== 'transcript') pendingDeliveries.add(requestId);
+            follower?.track(requestId);
+          } else follower?.ignoreSubmission();
         } else if (receipt?.stage === 'accepted' && receipt.waitingSince !== undefined && !turnPending) {
           next = { ...receipt, waitingSince: undefined };
         }
@@ -553,10 +581,13 @@ window.__ModuleLoader__.load({
         --whale-bubble: light-dark(#3d807e, #8bf2f8);
         --whale-grain: light-dark(#4d53655c, transparent);
         position: relative;
+        display: grid;
+        align-items: center;
         flex: 0 0 auto;
         width: min(7.5rem, 36%);
         min-width: 4.5rem;
         min-height: 2rem;
+        aspect-ratio: 120 / 58;
         border-radius: 0.65rem;
         background:
           radial-gradient(ellipse at 26% 0%, light-dark(#fff9e8, #3666b5), transparent 68%),
@@ -564,8 +595,9 @@ window.__ModuleLoader__.load({
       }
       .whale-express-art {
         display: block;
-        width: 100%;
+        width: calc(100% - 1.25rem);
         height: auto;
+        margin-left: 1.25rem;
         pointer-events: none;
       }
       .whale-express-ocean button {
@@ -583,14 +615,15 @@ window.__ModuleLoader__.load({
         outline-offset: -2px;
       }
       .whale-express-ocean [aria-disabled="true"] { cursor: default; }
-      .whale-express-pet { inset: 3% 5% 14% 34%; }
+      .whale-express-pet { inset: 3% 0 8% 1.5rem; }
       .whale-express-pop {
         display: grid;
         place-items: center;
         inset: 7% auto auto 0;
-        width: 32%;
+        width: 1.5rem;
         height: 58%;
       }
+      [data-whale-mode="idle"] .whale-express-pop:not(:focus) { visibility: hidden; }
       .whale-express-bubble {
         display: block;
         width: 0.9rem;
@@ -632,26 +665,26 @@ window.__ModuleLoader__.load({
         filter: drop-shadow(0 0 3px light-dark(transparent, #ffc658bb));
       }
       .whale-express-ocean[data-whale-action="submit"] .courier {
-        animation: whale-express-submit 500ms ease-out both;
+        animation: whale-express-submit var(--whale-action-duration) ease-out both;
       }
       .whale-express-ocean[data-whale-action="accept"] .courier {
-        animation: whale-express-accept 1150ms ease-in-out both;
+        animation: whale-express-accept var(--whale-action-duration) ease-in-out both;
       }
       .whale-express-ocean[data-whale-action="deliver"] .courier {
-        animation: whale-express-deliver 700ms ease-in-out both;
+        animation: whale-express-deliver var(--whale-action-duration) ease-in-out both;
       }
       .whale-express-ocean[data-whale-action="notice"] .courier { animation: none; }
       .whale-express-ocean[data-whale-action="idle"] .courier {
-        animation: whale-express-wave 700ms ease-in-out both;
+        animation: whale-express-wave var(--whale-action-duration) ease-in-out both;
       }
       .whale-express-ocean[data-whale-action="waiting"] .courier {
-        animation: whale-express-nod 700ms ease-in-out both;
+        animation: whale-express-nod var(--whale-action-duration) ease-in-out both;
       }
       .whale-express-ocean[data-whale-action="delivering"] .fin {
-        animation: whale-express-guard 700ms ease-in-out both;
+        animation: whale-express-guard var(--whale-action-duration) ease-in-out both;
       }
       .whale-express-ocean[data-whale-action="bubble"] .whale-express-bubble {
-        animation: whale-express-pop 700ms ease-out both;
+        animation: whale-express-pop var(--whale-action-duration) ease-out both;
       }
       @keyframes whale-express-patrol {
         0%, 100% { transform: translate(-3px, 1px) rotate(-2deg); }
@@ -793,42 +826,50 @@ window.__ModuleLoader__.load({
     /** @typedef {keyof typeof reactions} Reaction */
     /** @typedef {{ kind: 'submit' | 'notice' | 'accept' | 'deliver', priority: true } | { kind: Reaction, priority: false }} OceanAction */
 
-    /** @param {{ receipt: Receipt, running: boolean, label: string }} props */
-    function Ocean({ receipt, running, label }) {
+    /** @param {ReceiptView} props */
+    function Ocean({ receipt, running, delivery }) {
       const requestId = receipt?.stage === 'accepted' ? receipt.evidence.requestId : undefined;
       const delivered = deliveredStep(receipt) !== undefined;
+      const deliverySeq = delivery?.seq;
       const timing = receipt?.stage === 'accepted' ? receipt.timing : undefined;
       const outcome = timing?.attempts.at(-1)?.outcome;
       const submitting = receipt?.stage === 'submitting';
-      const notice = receipt?.stage === 'unconfirmed' || outcome === 'failed' || outcome === 'stopped' || timing?.unavailable
-        ? label : undefined;
+      const notice = receipt?.stage === 'unconfirmed' ? 'unconfirmed'
+        : outcome === 'failed' || outcome === 'stopped' ? `${outcome}:${timing?.attempts.length}`
+          : timing?.unavailable ? 'unavailable' : undefined;
       const carryingLetter = running && receipt?.stage === 'accepted' && receipt.evidence.placement !== 'transcript'
         && !delivered && !timing?.unavailable;
       const mode = carryingLetter ? 'delivering' : running ? 'waiting' : 'idle';
+      const whaleButton = useRef(/** @type {HTMLButtonElement | null} */ (null));
+      const bubbleButton = useRef(/** @type {HTMLButtonElement | null} */ (null));
 
       const [activity, setActivity] = useState(() => ({
-        label, mode, requestId, delivered, submitting, notice,
+        mode, requestId, deliverySeq, submitting, notice,
         action: /** @type {OceanAction | undefined} */ (undefined),
       }));
       let action = activity.action;
-      // Cancel local play in the same render as a new receipt, even if several host
-      // updates arrive before the old animation would have ended.
-      if (label !== activity.label || mode !== activity.mode || requestId !== activity.requestId
-        || delivered !== activity.delivered || submitting !== activity.submitting || notice !== activity.notice) {
-        if (submitting && !activity.submitting) action = { kind: 'submit', priority: true };
-        else if (notice !== undefined && notice !== activity.notice) action = { kind: 'notice', priority: true };
-        else if (delivered && (!activity.delivered || requestId !== activity.requestId)) action = { kind: 'deliver', priority: true };
+      // Cancel local play on a delivery or error in the same render as the receipt.
+      if (mode !== activity.mode || requestId !== activity.requestId || deliverySeq !== activity.deliverySeq
+        || submitting !== activity.submitting || notice !== activity.notice) {
+        if (notice !== undefined && notice !== activity.notice) action = { kind: 'notice', priority: true };
+        else if (deliverySeq !== undefined && deliverySeq !== activity.deliverySeq) action = { kind: 'deliver', priority: true };
+        else if (submitting && !activity.submitting) action = { kind: 'submit', priority: true };
         else if (requestId !== undefined && requestId !== activity.requestId) action = { kind: 'accept', priority: true };
         else if (!action?.priority) action = undefined;
-        setActivity({ label, mode, requestId, delivered, submitting, notice, action });
+        setActivity({ mode, requestId, deliverySeq, submitting, notice, action });
       }
 
+      const duration = action?.kind === 'accept' ? 1150 : action?.kind === 'submit' ? 500 : 700;
       useEffect(() => {
         if (action === undefined) return;
         const timer = setTimeout(() => setActivity(current => current.action === action
-          ? { ...current, action: undefined } : current), action.kind === 'accept' ? 1150 : 700);
+          ? { ...current, action: undefined } : current), duration);
         return () => clearTimeout(timer);
-      }, [action]);
+      }, [action, duration]);
+
+      useLayoutEffect(() => {
+        if (mode === 'idle' && document.activeElement === bubbleButton.current) whaleButton.current?.focus();
+      }, [mode]);
 
       const paused = submitting || action?.priority === true;
       /** @param {Reaction} kind */
@@ -839,13 +880,15 @@ window.__ModuleLoader__.load({
 
       return createElement('div', {
         className: 'whale-express-ocean', 'data-whale-mode': mode, 'data-whale-action': action?.kind,
+        style: { '--whale-action-duration': `${duration}ms` },
       }, createElement(Courier, {}),
       createElement('button', {
-        type: 'button', className: 'whale-express-pet', 'aria-label': '摸摸小鲸',
+        ref: whaleButton, type: 'button', className: 'whale-express-pet', 'aria-label': '摸摸小鲸',
         'aria-disabled': paused, onClick: () => play(mode),
-      }), mode === 'idle' ? null : createElement('button', {
-        type: 'button', className: 'whale-express-pop', 'aria-label': '戳气泡',
-        'aria-disabled': paused, onClick: () => play('bubble'),
+      }), createElement('button', {
+        ref: bubbleButton, type: 'button', className: 'whale-express-pop', 'aria-label': '戳气泡',
+        tabIndex: mode === 'idle' ? -1 : 0, 'aria-disabled': paused || mode === 'idle',
+        onClick: () => { if (mode !== 'idle') play('bubble'); },
       }, createElement('span', { className: 'whale-express-bubble', 'aria-hidden': true })),
       createElement('span', { className: 'whale-express-feedback', 'aria-live': 'polite' },
         action?.priority === false ? reactions[action.kind] : null));
@@ -865,12 +908,15 @@ window.__ModuleLoader__.load({
     /** @param {{ receipts?: ReturnType<typeof observeReceipts> & { id: number } }} props */
     function ReceiptDock({ receipts }) {
       const source = receipts ?? unavailable;
-      const { receipt, running } = useSyncExternalStore(source.subscribe, source.getSnapshot);
-      const label = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt);
+      const { receipt, running, delivery } = useSyncExternalStore(source.subscribe, source.getSnapshot);
+      const receiptLabel = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt);
+      const earlierDelivery = delivery !== undefined && (receipt?.stage !== 'accepted' || delivery.requestId !== receipt.evidence.requestId)
+        ? `最近一封信已送达第 ${delivery.turn} 轮第 ${delivery.step} 步` : undefined;
+      const label = earlierDelivery === undefined ? receiptLabel : `${receiptLabel} · ${earlierDelivery}`;
       const waitingSince = receipt?.stage === 'accepted' ? receipt.waitingSince : undefined;
       return createElement('div', {
         'data-whale-express': receipts === undefined ? 'unavailable' : receipt?.stage ?? 'idle',
-      }, receipts === undefined ? null : createElement(Ocean, { key: receipts.id, receipt, running, label }), createElement('div', null,
+      }, receipts === undefined ? null : createElement(Ocean, { key: receipts.id, receipt, running, delivery }), createElement('div', null,
         createElement('div', { role: 'status', 'aria-atomic': 'true' }, label),
         waitingSince === undefined ? null : createElement(WaitingDuration, { key: waitingSince, since: waitingSince }),
         receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,

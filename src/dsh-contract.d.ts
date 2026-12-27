@@ -121,7 +121,9 @@ interface ReactExports {
   createElement(type: string, props: Record<string, unknown> | null, ...children: unknown[]): unknown;
   createElement<Props>(type: (props: Props) => unknown, props: Props & { key?: string | number }): unknown;
   useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
+  useLayoutEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
   useId(): string;
+  useRef<T>(initial: T): { current: T };
   useState<T>(initial: () => T): [T, (value: T | ((previous: T) => T)) => void];
   useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
 }
