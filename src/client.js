@@ -2,7 +2,7 @@
 window.__ModuleLoader__.load({
   id: 'whale-express',
   factory(loadModule) {
-    const { createElement, useSyncExternalStore } = loadModule('react');
+    const { createElement, useEffect, useLayoutEffect, useRef, useSyncExternalStore } = loadModule('react');
 
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').SessionSnapshot>} SessionSource */
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').InputState>} InputSource */
@@ -377,6 +377,14 @@ window.__ModuleLoader__.load({
       update();
       return {
         getSnapshot: () => receipt,
+        activity: {
+          /** @param {() => void} listener */
+          subscribe: listener => session.subscribe(listener),
+          getSnapshot() {
+            const { awaitingFirstTurn, running } = session.getSnapshot();
+            return awaitingFirstTurn || running;
+          },
+        },
         /** @param {() => void} listener */
         subscribe(listener) {
           listeners.add(listener);
@@ -459,11 +467,297 @@ window.__ModuleLoader__.load({
       subscribe: () => () => {},
       getSnapshot: () => null,
     };
+    const inactive = { ...unavailable, getSnapshot: () => false };
 
-    /** @param {{ receipts?: Pick<ReturnType<typeof observeReceipts>, 'getSnapshot' | 'subscribe'> }} props */
-    function ReceiptDock({ receipts }) {
+    // DSH's color-scheme drives the artwork without resetting the scene.
+    const oceanStyles = `
+      .whale-ocean {
+        position: relative;
+        display: block;
+        width: 100%;
+        height: 120px;
+        margin: 0.35rem 0 0;
+        padding: 0;
+        border: 1px solid light-dark(#7ba9a2, #3d6088);
+        border-radius: 0.65rem;
+        overflow: hidden;
+        cursor: pointer;
+        touch-action: manipulation;
+        color: light-dark(#244f56, #d7f8ff);
+        background:
+          radial-gradient(ellipse at 22% -20%, light-dark(#fff7d9, #3579a7), transparent 64%),
+          radial-gradient(ellipse at 79% 71%, light-dark(#d9efd5a8, #30558075), transparent 58%),
+          radial-gradient(light-dark(#487e822b, transparent) 0.45px, transparent 0.7px) 0 0 / 3px 5px,
+          linear-gradient(173deg, light-dark(#e1f4e8, #152d58), light-dark(#87c5c4, #10152f));
+        --whale-water-light: light-dark(#fff8d8, #78ddfc);
+        --whale-water-deep: light-dark(#337c87, #5782ba);
+        --whale-fish: light-dark(#428c94, #59b3de);
+        --whale-fish-belly: light-dark(#fdedc7, #c3f9ff);
+        --whale-fish-edge: light-dark(#286773, #a2e9ff);
+        --whale-pencil: light-dark(#28677370, transparent);
+        --whale-plankton: light-dark(#fffbdebb, #9deaffc0);
+        --whale-food: light-dark(#9b6128, #ffe39c);
+      }
+      .whale-ocean:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+      .whale-ocean svg { display: block; width: 100%; height: 100%; pointer-events: none; }
+      .whale-ocean [data-whale-fish="near"] {
+        filter: drop-shadow(0 0 2px light-dark(transparent, #69ebf6a0));
+      }
+      .whale-ocean > span {
+        position: absolute;
+        right: 0.45rem;
+        bottom: 0.35rem;
+        padding: 0.12rem 0.4rem;
+        border-radius: 0.45rem;
+        background: light-dark(#f0f9ed, #172e54);
+        font-size: 0.75rem;
+        pointer-events: none;
+      }
+    `;
+
+    const shoals = [
+      { name: 'far', count: 4, size: 0.66, speed: 24, height: 0.28 },
+      { name: 'near', count: 8, size: 1, speed: 54, height: 0.59 },
+    ];
+
+    /** @param {number} value @param {number} min @param {number} max */
+    const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
+
+    /** @param {string} depth @param {number} index */
+    function fishArt(depth, index) {
+      const edge = 'var(--whale-fish-edge)';
+      const body = 'var(--whale-fish)';
+      return createElement('g', { key: `${depth}-${index}`, 'data-whale-fish': depth, visibility: 'hidden' },
+        createElement('path', {
+          'data-whale-tail': true, d: 'M-8 0 Q-13 -5 -17 -4 L-15 0 L-17 4 Q-13 5 -8 0Z',
+          fill: body, stroke: edge, strokeWidth: 0.7,
+        }),
+        createElement('path', {
+          d: 'M-10 0 Q-4 -7 4 -5 Q10 -4 12 0 Q9 5 2 5 Q-5 6 -10 0Z',
+          fill: body, stroke: edge, strokeWidth: 0.7,
+        }),
+        createElement('path', {
+          d: 'M-6 1 Q2 3 10 0 Q7 4 2 4 Q-3 4 -6 1Z', fill: 'var(--whale-fish-belly)', opacity: 0.78,
+        }),
+        createElement('path', {
+          'data-whale-fin': true, d: 'M2 0 Q0 6 -5 4 Q-5 2 -1 0', fill: edge,
+        }),
+        createElement('path', {
+          d: 'M-6 -1l2 -2m0 2 2 -2m0 2 1 -1', fill: 'none', stroke: 'var(--whale-pencil)', strokeWidth: 0.55,
+        }),
+        createElement('circle', { cx: 7, cy: -1.4, r: 1.05, fill: '#14283f' }));
+    }
+
+    /** @param {SVGSVGElement} svg @param {HTMLButtonElement} button */
+    function animateOcean(svg, button) {
+      const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+      const fishNodes = Array.from(svg.querySelectorAll('[data-whale-fish]'));
+      const swell = svg.querySelector('[data-whale-swell]');
+      const foodArt = svg.querySelector('[data-whale-food]');
+      let width = svg.clientWidth || 360;
+      let height = svg.clientHeight || 120;
+      let elapsed = 0;
+      let lastFrame = 0;
+      let frame = 0;
+      let foodTimer = 0;
+      /** @type {{ x: number, y: number, until: number } | undefined} */
+      let food;
+      /** @type {typeof food} */
+      let dispersal;
+      let nodeIndex = 0;
+      const schools = shoals.map(shoal => ({ ...shoal, fish: Array.from({ length: shoal.count }, (_, index) => {
+        const node = fishNodes[nodeIndex++];
+        return {
+          node, tail: node.querySelector('[data-whale-tail]'), fin: node.querySelector('[data-whale-fin]'),
+          x: width * 0.29 + (index % 4 - 1.5) * 23 * shoal.size,
+          y: height * shoal.height + (index < 4 ? -9 : 9) * shoal.size,
+          vx: shoal.speed * 0.55, vy: 0, facing: 1, stroke: index * 1.15,
+        };
+      }) }));
+
+      /** @param {number} dt */
+      function draw(dt) {
+        if (width === 0 || height === 0) return;
+        if (food && elapsed >= food.until) {
+          dispersal = { ...food, until: elapsed + 1.8 };
+          food = undefined;
+        }
+        if (dispersal && elapsed >= dispersal.until) dispersal = undefined;
+        const feeding = food && !motion.matches ? food : undefined;
+        for (const school of schools) {
+          const target = feeding ?? dispersal ?? {
+            x: width * (0.5 + 0.34 * Math.sin(elapsed * school.speed / Math.max(width * 0.34, 1) - 0.68)),
+            y: height * school.height + Math.sin(elapsed * 0.71 + school.size) * 10,
+          };
+          const spread = feeding ? 8 : dispersal ? 66 : 34;
+          const clearance = 23 * school.size;
+          const limit = feeding ? school.speed + 105 : school.speed + (dispersal ? 35 : 14);
+          // Read the whole school before advancing it so avoidance is symmetric.
+          const desired = school.fish.map((fish, index) => {
+            const phase = index * 2.4;
+            let dx = (target.x + Math.cos(phase) * spread * school.size - fish.x) * (feeding ? 3 : 1.45);
+            let dy = (target.y + Math.sin(phase) * spread * 0.52 * school.size - fish.y) * (feeding ? 3 : 1.45);
+            for (const neighbor of school.fish) {
+              const x = fish.x - neighbor.x;
+              const y = fish.y - neighbor.y;
+              const distance = Math.hypot(x, y);
+              if (distance > 0 && distance < clearance) {
+                const strength = 9 * (clearance - distance) / distance;
+                dx += x * strength;
+                dy += y * strength;
+              }
+            }
+            const scale = Math.max(1, Math.hypot(dx, dy) / limit);
+            return { x: dx / scale, y: dy / scale };
+          });
+
+          const margin = Math.min(17, width / 2);
+          const ease = 1 - Math.exp(-dt * 6);
+          for (const [index, fish] of school.fish.entries()) {
+            fish.vx += (desired[index].x - fish.vx) * ease;
+            fish.vy += (desired[index].y - fish.vy) * ease;
+            fish.x = clamp(fish.x + fish.vx * dt, margin, width - margin);
+            fish.y = clamp(fish.y + fish.vy * dt, 13, height - 15);
+            if (Math.abs(fish.vx) > 4) fish.facing += (Math.sign(fish.vx) - fish.facing) * ease;
+            const travel = Math.min(1, Math.hypot(fish.vx, fish.vy) / (school.speed + 55));
+            fish.stroke += dt * (6 + 16 * travel);
+            const bend = 11 + 17 * travel;
+            const pitch = clamp(fish.vy * Math.sign(fish.facing) * 0.38, -28, 28);
+            fish.node.setAttribute('transform', `translate(${fish.x} ${fish.y}) rotate(${pitch}) scale(${school.size * fish.facing} ${school.size})`);
+            fish.node.removeAttribute('visibility');
+            fish.tail?.setAttribute('transform', `rotate(${Math.sin(fish.stroke) * bend} -9 0)`);
+            fish.fin?.setAttribute('transform', `rotate(${Math.cos(fish.stroke) * bend * 0.6} 1 0)`);
+          }
+        }
+        swell?.setAttribute('transform', `translate(${Math.sin(elapsed * 0.8) * 8} ${height - 18})`);
+        if (food) foodArt?.setAttribute('transform', `translate(${food.x} ${food.y})`);
+        foodArt?.setAttribute('visibility', food ? 'visible' : 'hidden');
+      }
+
+      /** @param {number} now */
+      function tick(now) {
+        const dt = lastFrame === 0 ? 0 : Math.min(0.04, (now - lastFrame) / 1000);
+        lastFrame = now;
+        elapsed += dt;
+        draw(dt);
+        frame = requestAnimationFrame(tick);
+      }
+
+      function updateMotion() {
+        cancelAnimationFrame(frame);
+        lastFrame = 0;
+        if (document.hidden || !svg.clientWidth || !svg.clientHeight) return;
+        draw(0);
+        if (!motion.matches) frame = requestAnimationFrame(tick);
+      }
+
+      function updateFoodMotion() {
+        clearTimeout(foodTimer);
+        if (motion.matches && food) {
+          foodTimer = window.setTimeout(() => {
+            food = undefined;
+            updateMotion();
+          }, 2600);
+        }
+        updateMotion();
+      }
+
+      const resize = new ResizeObserver(() => {
+        const nextWidth = svg.clientWidth;
+        const nextHeight = svg.clientHeight;
+        if (nextWidth && nextHeight && (nextWidth !== width || nextHeight !== height)) {
+          for (const { fish } of schools) {
+            for (const swimmer of fish) {
+              swimmer.x *= nextWidth / width;
+              swimmer.y *= nextHeight / height;
+            }
+          }
+          for (const point of [food, dispersal]) {
+            if (!point) continue;
+            point.x *= nextWidth / width;
+            point.y *= nextHeight / height;
+          }
+          width = nextWidth;
+          height = nextHeight;
+        }
+        updateMotion();
+      });
+
+      /** @param {MouseEvent} event */
+      function feed(event) {
+        const bounds = svg.getBoundingClientRect();
+        const x = clamp(event.detail === 0 ? width / 2 : event.clientX - bounds.left, 10, width - 10);
+        const y = clamp(event.detail === 0 ? height / 2 : event.clientY - bounds.top, 13, height - 15);
+        const crossing = Math.max(...schools.flatMap(({ fish, speed }) =>
+          fish.map(swimmer => Math.hypot(swimmer.x - x, swimmer.y - y) / (speed + 80))));
+        food = { x, y, until: elapsed + 2.6 + crossing };
+        dispersal = undefined;
+        updateFoodMotion();
+      }
+
+      resize.observe(svg);
+      button.addEventListener('click', feed);
+      motion.addEventListener('change', updateFoodMotion);
+      document.addEventListener('visibilitychange', updateMotion);
+      updateMotion();
+      return () => {
+        cancelAnimationFrame(frame);
+        clearTimeout(foodTimer);
+        resize.disconnect();
+        button.removeEventListener('click', feed);
+        motion.removeEventListener('change', updateFoodMotion);
+        document.removeEventListener('visibilitychange', updateMotion);
+      };
+    }
+
+    /** @param {{ statusRef: { current: HTMLDivElement | null } }} props */
+    function OceanScene({ statusRef }) {
+      const buttonRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
+      useLayoutEffect(() => {
+        const button = buttonRef.current;
+        return () => {
+          if (document.activeElement === button && statusRef.current?.isConnected) {
+            statusRef.current.focus({ preventScroll: true });
+          }
+        };
+      }, [statusRef]);
+      useEffect(() => {
+        const button = buttonRef.current;
+        const svg = button?.querySelector('svg');
+        if (button && svg) return animateOcean(svg, button);
+      }, []);
+      return createElement('button', {
+        ref: buttonRef, type: 'button', className: 'whale-ocean', 'aria-label': '投喂鱼群',
+        // Pointer feeding should leave the native composer and its selection in place.
+        onMouseDown: (/** @type {MouseEvent} */ event) => { if (event.button === 0) event.preventDefault(); },
+      }, createElement('svg', { 'aria-hidden': 'true', focusable: 'false' },
+        createElement('path', { d: 'M0 0H46L106 110H88Z M58 0H76L132 105H122Z', fill: 'var(--whale-water-light)', opacity: 0.24 }),
+        createElement('rect', { y: '89%', width: '100%', height: '11%', fill: 'var(--whale-water-deep)', opacity: 0.16 }),
+        createElement('g', { fill: 'var(--whale-plankton)' },
+          createElement('circle', { cx: '12%', cy: '30%', r: 1.8 }),
+          createElement('circle', { cx: '27%', cy: '82%', r: 1.2 }),
+          createElement('circle', { cx: '59%', cy: '21%', r: 1.5 }),
+          createElement('circle', { cx: '73%', cy: '76%', r: 1.7 }),
+          createElement('circle', { cx: '86%', cy: '33%', r: 1.1 })),
+        createElement('g', { opacity: 0.56 }, ...Array.from({ length: shoals[0].count }, (_, index) => fishArt('far', index))),
+        createElement('g', { 'data-whale-swell': true, fill: 'none', stroke: 'var(--whale-water-deep)', opacity: 0.45 },
+          createElement('path', { d: 'M-12 13 Q29 -3 64 8 T150 9 T242 7 T334 8 T426 8 T518 7 T610 8 T702 8 T794 8 T886 8 T978 8', strokeWidth: 1.4 }),
+          createElement('path', { d: 'M20 16Q27 -1 21 -6 M26 16Q34 3 40 1 M62 18Q60 9 66 7', strokeWidth: 1.7, strokeLinecap: 'round' })),
+        ...Array.from({ length: shoals[1].count }, (_, index) => fishArt('near', index)),
+        createElement('g', { 'data-whale-food': true, fill: 'var(--whale-food)', visibility: 'hidden' },
+          createElement('circle', { r: 2.3 }),
+          createElement('circle', { cx: -5, cy: 4, r: 1.6 }),
+          createElement('circle', { cx: 5, cy: -3, r: 1.5 })),
+      ), createElement('span', { 'aria-hidden': 'true' }, '投喂'));
+    }
+
+    /** @param {{ sessionId?: string, receipts?: Pick<ReturnType<typeof observeReceipts>, 'getSnapshot' | 'subscribe' | 'activity'> }} props */
+    function ReceiptDock({ sessionId, receipts }) {
       const source = receipts ?? unavailable;
       const receipt = useSyncExternalStore(source.subscribe, source.getSnapshot);
+      const activity = receipts?.activity ?? inactive;
+      const active = useSyncExternalStore(activity.subscribe, activity.getSnapshot);
+      const statusRef = useRef(/** @type {HTMLDivElement | null} */ (null));
       const label = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt);
       return createElement('div', {
         'data-whale-express': receipts === undefined ? 'unavailable' : receipt?.stage ?? 'idle',
@@ -474,10 +768,11 @@ window.__ModuleLoader__.load({
           overflowWrap: 'anywhere',
         },
       }, createElement('div', {
-        role: 'status', 'aria-atomic': 'true',
+        ref: statusRef, tabIndex: -1, role: 'status', 'aria-atomic': 'true',
         style: label === '' ? undefined : { display: 'flex', alignItems: 'center', gap: '0.45em' },
       }, label === '' ? null : createElement('span', { 'aria-hidden': 'true' }, '🐋✉️'), label),
-      receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null);
+      receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
+      active ? createElement(OceanScene, { key: sessionId, statusRef }) : null);
     }
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
@@ -485,8 +780,14 @@ window.__ModuleLoader__.load({
       /** @type {Map<import('./dsh-contract').SessionBinding, ReturnType<typeof observeReceipts> & { stop: () => void }>} */
       const byBinding = new Map();
 
-      ctx.effect(() => () => {
-        for (const observer of byBinding.values()) observer.stop();
+      ctx.effect(() => {
+        const style = document.createElement('style');
+        style.textContent = oceanStyles;
+        document.head.append(style);
+        return () => {
+          style.remove();
+          for (const observer of byBinding.values()) observer.stop();
+        };
       });
 
       ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
@@ -496,7 +797,7 @@ window.__ModuleLoader__.load({
           const binding = ctx.sessions.binding(sessionId);
           if (binding === undefined) return {};
           const current = byBinding.get(binding);
-          if (current !== undefined) return { receipts: current };
+          if (current !== undefined) return { sessionId, receipts: current };
 
           const input = ctx.conversation.input.for(binding.ctx).state;
           const observer = observeReceipts(binding.session, input, ctx, sessionId);
@@ -506,7 +807,7 @@ window.__ModuleLoader__.load({
           });
           const receipts = { ...observer, stop };
           byBinding.set(binding, receipts);
-          return { receipts };
+          return { sessionId, receipts };
         },
       }, ReceiptDock));
     }
