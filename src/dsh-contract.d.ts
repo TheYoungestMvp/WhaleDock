@@ -132,6 +132,12 @@ export interface ClientContext extends EffectScope {
     readonly generation: Observable<{ readonly id: number } | undefined>;
   };
   readonly remote: { readonly session: {
+    projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<
+      | { readonly ok: false }
+      | { readonly ok: true; readonly value: null
+        | { readonly kind: 'migration-required' }
+        | { readonly kind: 'sequenced'; readonly asOfSeq: number; readonly values: { readonly inbox?: Inbox } } }
+    >;
     follow(request: {
       readonly address: SessionAddress;
       readonly assistantStream: true;

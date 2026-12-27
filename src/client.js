@@ -513,15 +513,17 @@ window.__ModuleLoader__.load({
 
     /** @typedef {import('./dsh-contract').InboxTarget} InboxTarget */
     /** @typedef {import('./dsh-contract').InboxMessage} InboxMessage */
+    /** @typedef {import('./dsh-contract').Inbox} Inbox */
     /** @typedef {{ turn: number, step: number }} StepLocation */
     /** @typedef {{ seq: number, time: number }} EventPosition */
     /** @typedef {StepLocation & EventPosition} Postmark */
     /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, postmark?: Postmark, seq?: number, claim?: number, returned?: number, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
-    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', lastStatus?: 'queued' | 'claimed' | 'accepted', returned?: number, observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, actions?: string }} Letter */
+    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', lastStatus?: 'queued' | 'claimed' | 'accepted', returned?: number, admissionTime?: number, observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, actions?: string }} Letter */
     /** @typedef {{ letters: Letter[], reconciling: boolean, partial: boolean }} Mailbox */
 
     function createLetterHistory() {
       return {
+        inboxBaseline: /** @type {{ seq: number, inbox: Inbox } | undefined} */ (undefined),
         known: /** @type {Map<string, InboxRecord>} */ (new Map()),
         observed: /** @type {Map<string, number>} */ (new Map()),
         acceptedEchoes: /** @type {Map<string, PendingSubmission>} */ (new Map()),
@@ -531,6 +533,7 @@ window.__ModuleLoader__.load({
     }
 
     const inboxTargets = /** @type {const} */ (['next-step', 'next-turn']);
+    const maxInactiveLetterHistories = 20;
 
     /** @param {StepLocation} location */
     const stepKey = ({ turn, step }) => `${turn}:${step}`;
@@ -556,6 +559,7 @@ window.__ModuleLoader__.load({
       const inheritedIds = new Set();
       let inheritedThrough = -1;
       let inboxSeq = -1;
+      let journalSeq = -1;
       /** @type {StepLocation | undefined} */
       let step;
 
@@ -564,7 +568,8 @@ window.__ModuleLoader__.load({
         respondedSteps,
         get inheritedThrough() { return inheritedThrough; },
         get inboxSeq() { return inboxSeq; },
-        /** @param {import('./dsh-contract').Inbox} projection */
+        get journalSeq() { return journalSeq; },
+        /** @param {Inbox} projection */
         seedPending(projection) {
           // Ignore a projection update that disagrees with already observed splices.
           if (inboxTargets.some(target => queues[target].some((id, index) =>
@@ -577,6 +582,7 @@ window.__ModuleLoader__.load({
         /** @param {SessionEvent} event */
         append(event) {
           const { type, seq, time, data } = event;
+          journalSeq = Math.max(journalSeq, seq);
           if (type === 'agent/inbox/spliced' && data.target !== undefined && data.start !== undefined) {
             inboxSeq = seq;
             const { target, start, removedCount = 0, inserted = [] } = data;
@@ -659,8 +665,8 @@ window.__ModuleLoader__.load({
       };
     }
 
-    /** @param {import('./dsh-contract').SessionBinding} binding @param {ClientContext['connection']} connection @param {ReturnType<typeof createLetterHistory>} history */
-    function observeLetters({ session, eventSource }, connection, history) {
+    /** @param {import('./dsh-contract').SessionBinding} binding @param {ClientContext} ctx @param {string} sessionId @param {ReturnType<typeof createLetterHistory>} history */
+    function observeLetters({ session, eventSource }, { connection, remote }, sessionId, history) {
       const inbox = session.projections.faceOf('inbox');
       /** @type {Set<() => void>} */
       const listeners = new Set();
@@ -669,22 +675,56 @@ window.__ModuleLoader__.load({
       let mailbox = { letters: [], reconciling: true, partial: false };
       let fold = foldInbox(false, known);
       let needsQueueBaseline = false;
-      let journalSeq = -1;
       let historyGeneration = session.getSnapshot().openState === 'open' ? connection.generation.getSnapshot()?.id : undefined;
+      let cancellationGeneration = connection.generation.getSnapshot()?.id;
+      let cancellationCheckedThrough = -1;
+      let cancellationReadThrough = -1;
+      /** @type {AbortController | undefined} */
+      let cancellationRead;
       let scheduled = false;
       let disposed = false;
+
+      /** @param {number} seq */
+      async function checkCancellationCut(seq) {
+        if (cancellationRead !== undefined || seq <= cancellationCheckedThrough) return;
+        cancellationCheckedThrough = seq;
+        const request = new AbortController();
+        cancellationRead = request;
+        try {
+          // A native queue move records two splices in one command. Read after the command completes.
+          const result = await remote.session.projections({ sessionId }, request.signal);
+          if (!request.signal.aborted && result.ok && result.value?.kind === 'sequenced' && result.value.values.inbox !== undefined) {
+            cancellationReadThrough = result.value.asOfSeq;
+          }
+        } catch {
+          // Leave the removal unconfirmed until another host baseline is available.
+        } finally {
+          if (!request.signal.aborted) {
+            cancellationRead = undefined;
+            schedule();
+          }
+        }
+      }
 
       function publish() {
         const { pendingSubmissions, openState, running, subagent } = session.getSnapshot();
         const generation = connection.generation.getSnapshot()?.id;
+        if (generation !== cancellationGeneration) {
+          cancellationGeneration = generation;
+          cancellationCheckedThrough = -1;
+          cancellationReadThrough = -1;
+          cancellationRead?.abort();
+          cancellationRead = undefined;
+        }
         const current = openState === 'open' && connection.state.getSnapshot() === 'connected'
           && generation !== undefined && generation === historyGeneration;
         const projectionSeq = session.projections.seqOf('inbox');
         // An inbox snapshot may arrive on its own stream before or after the matching journal records.
-        const synchronized = current && projectionSeq !== undefined && projectionSeq >= fold.inboxSeq && projectionSeq <= journalSeq;
+        const synchronized = current && projectionSeq !== undefined && projectionSeq >= fold.inboxSeq && projectionSeq <= fold.journalSeq;
         const projection = synchronized ? inbox.getSnapshot() : undefined;
-        if (needsQueueBaseline && projection !== undefined) {
-          needsQueueBaseline = !fold.seedPending(projection);
+        if (projection !== undefined && projectionSeq !== undefined) {
+          history.inboxBaseline = { seq: projectionSeq, inbox: projection };
+          if (needsQueueBaseline) needsQueueBaseline = !fold.seedPending(projection);
         }
         for (const echo of pendingSubmissions) acceptedEchoes.set(echo.requestId, echo);
         /** @type {Map<string, { message: InboxMessage, target: InboxTarget }>} */
@@ -723,13 +763,19 @@ window.__ModuleLoader__.load({
           const pendingRow = pending.get(id);
           const { admission, postmark } = record;
           const cancellation = record.status === 'canceled' ? record.seq : undefined;
-          // Native steering briefly removes the message before inserting it in the other queue.
-          if (cancellation !== undefined && synchronized && pendingRow === undefined) confirmedCancellations.set(id, cancellation);
-          else if (cancellation === undefined || pendingRow !== undefined) confirmedCancellations.delete(id);
+          if (cancellation === undefined || pendingRow !== undefined) {
+            confirmedCancellations.delete(id);
+          } else if (synchronized && fold.records.get(id)?.seq === cancellation && confirmedCancellations.get(id) !== cancellation) {
+            if (cancellation <= cancellationReadThrough && cancellationReadThrough <= fold.journalSeq) {
+              confirmedCancellations.set(id, cancellation);
+            } else if (cancellation > cancellationReadThrough) {
+              void checkCancellationCut(cancellation);
+            }
+          }
           const cancelConfirmed = cancellation !== undefined && cancellation === confirmedCancellations.get(id);
           const status = postmark !== undefined ? 'delivered' : cancelConfirmed ? 'canceled' : !current ? 'unknown'
             : pendingRow !== undefined ? 'queued'
-            : fold.records.get(id)?.status === 'claimed' && (projectionSeq ?? -1) <= journalSeq ? 'claimed' : 'unknown';
+            : fold.records.get(id)?.status === 'claimed' && (projectionSeq ?? -1) <= fold.journalSeq ? 'claimed' : 'unknown';
           const lastStatus = status !== 'unknown' ? undefined : record.claim !== undefined ? 'claimed'
             : record.status === 'queued' ? 'queued' : undefined;
           const message = status === 'queued' ? pendingRow?.message ?? record.message : record.message;
@@ -745,6 +791,7 @@ window.__ModuleLoader__.load({
           if (postmark !== undefined && fold.respondedSteps.has(stepKey(postmark))) confirmedResponses.add(id);
           next.push({
             id, requestId, target, status, lastStatus, postmark, actions, returned: record.returned, text: preview(message),
+            admissionTime: admission?.time,
             responseConfirmed: confirmedResponses.has(id),
             observedAt: observed.get(id),
             waitMs: postmark !== undefined && admission !== undefined && admission.seq < postmark.seq
@@ -783,12 +830,19 @@ window.__ModuleLoader__.load({
       function rebuild() {
         const { entries, hasMore } = eventSource.getSnapshot();
         fold = foldInbox(!hasMore, known);
-        journalSeq = -1;
-        for (const entry of entries) if (entry.type === 'event') {
-          journalSeq = Math.max(journalSeq, entry.event.seq);
+        needsQueueBaseline = hasMore;
+        const baseline = history.inboxBaseline;
+        const first = entries.find(entry => entry.type === 'event');
+        // Reuse older queue positions only when the journal contains every later splice.
+        let restoreBaseline = hasMore && baseline !== undefined && first !== undefined && first.event.seq <= baseline.seq + 1;
+        for (const entry of entries) {
+          if (entry.type !== 'event') continue;
+          if (restoreBaseline && baseline !== undefined && entry.event.seq > baseline.seq) {
+            needsQueueBaseline = !fold.seedPending(baseline.inbox);
+            restoreBaseline = false;
+          }
           fold.append(entry.event);
         }
-        needsQueueBaseline = hasMore;
       }
 
       const subscriptions = [session.subscribe(schedule), inbox.subscribe(schedule), connection.state.subscribe(schedule),
@@ -801,12 +855,10 @@ window.__ModuleLoader__.load({
             schedule();
           } else if (change.kind === 'append') {
             for (const entry of change.entries) if (entry.type === 'event') {
-              journalSeq = Math.max(journalSeq, entry.event.seq);
               fold.append(entry.event);
               schedule();
             }
           } else if (change.kind === 'settle-assistant' && change.entry !== undefined) {
-            journalSeq = Math.max(journalSeq, change.entry.event.seq);
             fold.append(change.entry.event);
             schedule();
           }
@@ -822,6 +874,7 @@ window.__ModuleLoader__.load({
         },
         dispose() {
           disposed = true;
+          cancellationRead?.abort();
           for (const unsubscribe of subscriptions) unsubscribe();
           listeners.clear();
         },
@@ -860,7 +913,7 @@ window.__ModuleLoader__.load({
 
     /** @param {Letter} letter @param {number} now */
     function renderLetter(letter, now) {
-      const { id, target, text, status, lastStatus, returned, postmark, responseConfirmed, observedAt, waitMs, requestId, actions } = letter;
+      const { id, target, text, status, lastStatus, returned, admissionTime, postmark, responseConfirmed, observedAt, waitMs, requestId, actions } = letter;
       const active = status === 'queued' || status === 'claimed';
       const wait = waitMs !== undefined ? `入队至写入 ${waitMs} ms`
         : active && observedAt !== undefined ? `距本页首次观察约 ${Math.floor(Math.max(0, now - observedAt) / 1000)} 秒` : '等待时间未知';
@@ -878,6 +931,8 @@ window.__ModuleLoader__.load({
           : createElement('strong', { 'data-whale-postmark': true }, `邮戳 · 已写入${stepLabel(postmark)}`),
         ` · ${wait}`,
         returned === undefined ? null : ' · 曾退回队列',
+        returned !== undefined && active && admissionTime !== undefined
+          ? ` · 首次入队 ${new Date(admissionTime).toLocaleTimeString()}` : null,
         lastStatus === undefined ? null : ` · 最后确认：${lastLetterStatus[lastStatus]}`),
       postmark === undefined ? null : createElement('div', null, responseConfirmed ? '该步模型服务已响应' : '该步模型回音待确认'),
       actions === undefined ? null : createElement('div', null, actions));
@@ -944,10 +999,11 @@ window.__ModuleLoader__.load({
       /** @type {Map<import('./dsh-contract').SessionBinding, { receipts: ReturnType<typeof observeReceipts>, letters: ReturnType<typeof observeLetters>, stop: () => void }>} */
       const byBinding = new Map();
       /** @type {Map<string, ReturnType<typeof createLetterHistory>>} */
-      const letterHistories = new Map();
+      const inactiveLetterHistories = new Map();
 
       ctx.effect(() => () => {
         for (const observer of byBinding.values()) observer.stop();
+        inactiveLetterHistories.clear();
       });
 
       ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
@@ -961,13 +1017,18 @@ window.__ModuleLoader__.load({
 
           const input = ctx.conversation.input.for(binding.ctx).state;
           const receipts = observeReceipts(binding.session, input, ctx, sessionId);
-          const history = letterHistories.get(sessionId) ?? createLetterHistory();
-          letterHistories.set(sessionId, history);
-          const letters = observeLetters(binding, ctx.connection, history);
+          const history = inactiveLetterHistories.get(sessionId) ?? createLetterHistory();
+          inactiveLetterHistories.delete(sessionId);
+          const letters = observeLetters(binding, ctx, sessionId, history);
           const stop = binding.ctx.effect(() => () => {
             receipts.dispose();
             letters.dispose();
             byBinding.delete(binding);
+            inactiveLetterHistories.set(sessionId, history);
+            if (inactiveLetterHistories.size > maxInactiveLetterHistories) {
+              const oldest = inactiveLetterHistories.keys().next();
+              if (!oldest.done) inactiveLetterHistories.delete(oldest.value);
+            }
           });
           const observers = { receipts, letters, stop };
           byBinding.set(binding, observers);
