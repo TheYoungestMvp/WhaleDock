@@ -1,6 +1,6 @@
 # 小鲸快递 V0.1
 
-小鲸快递在 DeepSeek Harness（DSH）的原生输入框上方显示投递回执与本次请求计时。完整范围见 [SPEC](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)。
+小鲸快递在 DeepSeek Harness（DSH）的原生输入框上方显示投递回执、本次请求计时和待发消息追踪。完整范围见 [SPEC](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)。
 
 ## 在 DSH Web 中加载
 
@@ -27,6 +27,10 @@ dsh --profile web --patch $whalePatch
 
 回执跟随当前浏览器里的本地提交。每条回执观察该消息首次写入的执行步骤。刷新或重新打开页面后，可在 DSH 原生会话历史中查看已退休的提交回显及结果。
 
+运行期间展开「待发消息追踪」，可以一起查看本轮插话和下一轮排队。相同文字的不同提交各有一条记录。列表标明收件箱目标、领取和实际写入状态，并提示可用的 DSH 原生操作。下一轮消息的编辑、撤回和转为插话入口在原生队列中。
+
+列表按会话恢复。写入后，有完整宿主记录的信件显示从首次确认入队到写入步骤的耗时。仍待投递时显示距本页首次观察的约数。离线、历史不完整或缺少时间证据时，对应的状态或等待时间会明确标为待核实或未知。
+
 ## 卸载与重装
 
 停止用上述命令启动的 DSH Web 进程，再用同一配置运行 `dsh --profile web`。原生输入和历史仍由 DSH 管理。重装时重新加上同一个 `--patch $whalePatch` 参数。由配置管理器加载包时，对应的包级补丁为 `cordis.patch.yml`。
@@ -39,4 +43,4 @@ npm run typecheck
 npm pack --dry-run
 ```
 
-工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md)
+工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #7 多条待发送消息追踪](docs/acceptance-issue-7.md)

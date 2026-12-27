@@ -7,12 +7,14 @@ export interface Observable<T> {
 export interface PendingSubmission {
   readonly requestId: string;
   readonly placement: 'transcript' | 'queued' | 'steering';
+  readonly text: string;
 }
 
 export interface SessionSnapshot {
   readonly pendingSubmissions: readonly PendingSubmission[];
   readonly awaitingFirstTurn: boolean;
   readonly running: boolean;
+  readonly openState: 'cold' | 'loading' | 'open' | 'error';
   readonly subagent?: { readonly address: SubagentAddress } | null;
 }
 
@@ -26,7 +28,10 @@ interface EffectScope {
 
 export interface SessionBinding {
   readonly ctx: EffectScope;
-  readonly session: Observable<SessionSnapshot>;
+  readonly session: Observable<SessionSnapshot> & {
+    readonly projections: { faceOf(key: 'inbox'): Observable<Inbox | undefined> };
+  };
+  readonly eventSource: Observable<SessionEventWindow>;
 }
 
 export interface ModelFailure {
@@ -49,9 +54,14 @@ export type StreamRecord =
   | { readonly type: 'text-chunks' | 'reasoning-chunks'; readonly time0: number; readonly dt: readonly number[]; readonly texts: readonly string[] }
   | { readonly type: 'tool-call-chunks'; readonly time0: number; readonly dt: readonly number[]; readonly name?: string; readonly args: readonly string[] };
 
-interface MessageIdentity {
+export interface InboxMessage {
+  readonly id: string;
   readonly source: { readonly kind: string; readonly rpcId?: string };
+  readonly content: readonly { readonly type: string; readonly text?: string }[];
 }
+
+export type InboxTarget = 'next-turn' | 'next-step';
+export type Inbox = Readonly<Record<InboxTarget, readonly InboxMessage[]>>;
 
 export interface SessionEvent {
   readonly type: string;
@@ -59,14 +69,29 @@ export interface SessionEvent {
   readonly time: number;
   readonly surfaceOp?: string;
   readonly data: {
+    readonly id?: string;
     readonly turn?: number;
     readonly step?: number;
-    readonly source?: MessageIdentity['source'];
-    readonly inserted?: readonly MessageIdentity[];
+    readonly source?: InboxMessage['source'];
+    readonly target?: InboxTarget;
+    readonly start?: number;
+    readonly removedCount?: number;
+    readonly outcome?: 'canceled';
+    readonly inherited?: boolean;
+    readonly inserted?: readonly InboxMessage[];
     readonly stream?: readonly StreamRecord[];
     readonly message?: { readonly content?: readonly { readonly type: string; readonly text?: string; readonly name?: string }[] };
     readonly interrupted?: boolean;
   };
+}
+
+type SessionEventEntry = { readonly type: 'event' | 'transient'; readonly event: SessionEvent };
+
+interface SessionEventWindow {
+  readonly hasMore: boolean;
+  readonly entries: readonly SessionEventEntry[];
+  readonly change: { readonly kind: 'replace' | 'prepend' | 'append'; readonly entries: readonly SessionEventEntry[] }
+    | { readonly kind: 'settle-assistant'; readonly entry?: SessionEventEntry };
 }
 
 export interface AttemptOpening {
@@ -98,6 +123,7 @@ export type SessionAddress = { readonly kind: 'session'; readonly sessionId: str
 export interface ClientContext extends EffectScope {
   on(event: 'connection/reset', listener: () => void): () => void;
   readonly sessions: { binding(id: string): SessionBinding | undefined };
+  readonly connection: { readonly state: Observable<'connected' | 'connecting' | 'disconnected' | undefined> };
   readonly remote: { readonly session: {
     follow(request: {
       readonly address: SessionAddress;
@@ -120,6 +146,8 @@ export interface ClientContext extends EffectScope {
 interface ReactExports {
   createElement<Props>(type: string | ((props: Props) => unknown), props: Props | null, ...children: unknown[]): unknown;
   useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
+  useState<T>(initial: () => T): [T, (value: T) => void];
+  useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
 }
 
 declare global {
