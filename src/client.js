@@ -314,6 +314,8 @@ window.__ModuleLoader__.load({
       let previousEchoes = [];
       let wasSending = false;
       let wasActive = false;
+      /** @type {'automatic' | 'collapsed' | undefined} */
+      let pendingOceanExpansion;
       /** @type {DockSnapshot} */
       let dock = initialDock;
       /** @type {ReturnType<typeof followRequest> | undefined} */
@@ -356,6 +358,7 @@ window.__ModuleLoader__.load({
 
         let next = receipt;
         if (sending && !wasSending) {
+          if (!turnPending) pendingOceanExpansion = 'automatic';
           follower?.dispose();
           lastTiming = '';
           follower = followRequest(ctx, snapshot.subagent?.address ?? { kind: 'session', sessionId }, publishTiming);
@@ -377,9 +380,11 @@ window.__ModuleLoader__.load({
         } else if (receipt?.stage === 'accepted' && receipt.waiting && !turnPending) {
           next = { ...receipt, waiting: false };
         }
-        // Only the beginning of foreground work opens the ocean. Receipt and
-        // attempt updates (including steering submissions) preserve the user's choice.
-        const expanded = dock.expanded || (turnPending && !wasActive);
+        // A user can collapse the ocean while the local send still awaits its
+        // first foreground status. Carry that choice into the corresponding work.
+        const started = turnPending && !wasActive;
+        const expanded = dock.expanded || (started && pendingOceanExpansion !== 'collapsed');
+        if (started) pendingOceanExpansion = undefined;
         wasActive = turnPending;
         wasSending = sending;
         publish({ receipt: next, expanded });
@@ -391,7 +396,11 @@ window.__ModuleLoader__.load({
       update();
       return {
         getSnapshot: () => dock,
-        toggleOcean: () => publish({ expanded: !dock.expanded }),
+        toggleOcean() {
+          const expanded = !dock.expanded;
+          if (pendingOceanExpansion !== undefined) pendingOceanExpansion = expanded ? 'automatic' : 'collapsed';
+          publish({ expanded });
+        },
         /** @param {number} height */
         resizeOcean: height => publish({ height }),
         /** @param {() => void} listener */
@@ -483,13 +492,14 @@ window.__ModuleLoader__.load({
     /** @param {{ id: string, oceanRef: { current: HTMLDivElement | null }, expanded: boolean, height: number, heightLimit: number, resize: (height: number) => void }} props */
     function Ocean({ id, oceanRef, expanded, height, heightLimit, resize }) {
       const drag = useRef(/** @type {{ pointer: number, y: number, height: number } | null} */ (null));
-      const visibleHeight = Math.min(height, heightLimit);
-      const resizable = heightLimit > minOceanHeight;
+      const minimum = Math.min(minOceanHeight, Math.max(24, Math.floor(heightLimit / 2)));
+      const visibleHeight = Math.min(Math.max(height, minimum), heightLimit);
+      const resizable = heightLimit > minimum;
 
       /** @param {number} next */
       function resizeTo(next) {
         if (!resizable) return;
-        resize(Math.min(heightLimit, Math.max(minOceanHeight, Math.round(next))));
+        resize(Math.min(heightLimit, Math.max(minimum, Math.round(next))));
       }
 
       return createElement('div', {
@@ -504,7 +514,7 @@ window.__ModuleLoader__.load({
       }, '🐋'),
       createElement('div', {
         role: 'separator', tabIndex: 0, 'aria-label': '调整海洋高度', 'aria-orientation': 'horizontal',
-        'aria-valuemin': minOceanHeight, 'aria-valuemax': heightLimit, 'aria-valuenow': visibleHeight,
+        'aria-valuemin': minimum, 'aria-valuemax': heightLimit, 'aria-valuenow': visibleHeight,
         style: {
           position: 'absolute', inset: '0 0 auto', height: 20, display: resizable ? 'grid' : 'none', placeItems: 'center',
           touchAction: 'none', cursor: 'ns-resize', userSelect: 'none', outlineOffset: '-2px',
@@ -530,7 +540,7 @@ window.__ModuleLoader__.load({
           switch (event.key) {
             case 'ArrowUp': resizeTo(visibleHeight + 10); break;
             case 'ArrowDown': resizeTo(visibleHeight - 10); break;
-            case 'Home': resizeTo(minOceanHeight); break;
+            case 'Home': resizeTo(minimum); break;
             case 'End': resizeTo(heightLimit); break;
             default: return;
           }
@@ -555,7 +565,7 @@ window.__ModuleLoader__.load({
 
       useLayoutEffect(() => {
         const root = dockRef.current;
-        if (root === null) return;
+        if (root === null || receipts === undefined) return;
         const seat = /** @type {HTMLElement | null} */ (root.closest('[data-composer-seat]'));
         const scroll = root.closest('[data-conversation-scroll]');
         const viewport = window.visualViewport;
@@ -613,7 +623,7 @@ window.__ModuleLoader__.load({
           window.removeEventListener('resize', measure);
           viewport?.removeEventListener('resize', measure);
         };
-      }, []);
+      }, [receipts]);
 
       return createElement('div', {
         ref: dockRef,
