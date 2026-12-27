@@ -13,6 +13,7 @@ export interface SessionSnapshot {
   readonly pendingSubmissions: readonly PendingSubmission[];
   readonly awaitingFirstTurn: boolean;
   readonly running: boolean;
+  readonly subagent?: { readonly address: SubagentAddress } | null;
 }
 
 export interface InputState {
@@ -28,8 +29,77 @@ export interface SessionBinding {
   readonly session: Observable<SessionSnapshot>;
 }
 
+export interface ModelChunk {
+  readonly type: string;
+  readonly text?: string;
+  readonly id?: string;
+  readonly name?: string;
+  readonly argumentsDelta?: string;
+  readonly block?: { readonly type: string; readonly text?: string; readonly name?: string };
+}
+
+export type StreamRecord =
+  | { readonly type: 'chunk'; readonly time: number; readonly chunk: ModelChunk }
+  | { readonly type: 'text-chunks' | 'reasoning-chunks'; readonly time0: number; readonly dt: readonly number[]; readonly texts: readonly string[] }
+  | { readonly type: 'tool-call-chunks'; readonly time0: number; readonly dt: readonly number[]; readonly name?: string; readonly args: readonly string[] };
+
+interface MessageIdentity {
+  readonly source: { readonly kind: string; readonly rpcId?: string };
+}
+
+export interface SessionEvent {
+  readonly type: string;
+  readonly seq: number;
+  readonly time: number;
+  readonly surfaceOp?: string;
+  readonly data: {
+    readonly turn?: number;
+    readonly step?: number;
+    readonly source?: MessageIdentity['source'];
+    readonly inserted?: readonly MessageIdentity[];
+    readonly stream?: readonly StreamRecord[];
+    readonly message?: { readonly content?: readonly { readonly type: string; readonly text?: string; readonly name?: string }[] };
+    readonly interrupted?: boolean;
+  };
+}
+
+export interface AttemptOpening {
+  readonly attemptId: string;
+  readonly startedAfterSeq: number;
+  readonly turn: number;
+  readonly step: number;
+}
+
+type AttemptFrame =
+  | ({ readonly type: 'start' } & AttemptOpening)
+  | { readonly type: 'chunk'; readonly attemptId: string; readonly time: number; readonly chunk: ModelChunk }
+  | { readonly type: 'end'; readonly attemptId: string; readonly outcome: { readonly kind: 'abandoned' } | { readonly kind: 'committed'; readonly seq: number } };
+
+type FollowFrame =
+  | { readonly type: 'snapshot'; readonly hasMore: boolean; readonly records: readonly { readonly event: SessionEvent }[]; readonly assistantStream?: { readonly activeAttempt?: AttemptOpening & { readonly stream: readonly StreamRecord[] } } }
+  | { readonly type: 'event'; readonly event: SessionEvent }
+  | { readonly type: 'assistant-stream'; readonly frame: AttemptFrame };
+
+interface SubagentAddress {
+  readonly kind: 'subagent';
+  readonly parentSessionId: string;
+  readonly childSessionId: string;
+  readonly mode: 'one-shot' | 'continuable' | 'unknown';
+}
+
+export type SessionAddress = { readonly kind: 'session'; readonly sessionId: string } | SubagentAddress;
+
 export interface ClientContext extends EffectScope {
+  on(event: 'connection/reset', listener: () => void): () => void;
   readonly sessions: { binding(id: string): SessionBinding | undefined };
+  readonly remote: { readonly session: {
+    follow(request: {
+      readonly address: SessionAddress;
+      readonly assistantStream: true;
+      readonly maxMessages: number;
+      readonly turnWindow: { readonly minMessages: number; readonly minTurns: number };
+    }, signal: AbortSignal): AsyncIterable<FollowFrame>;
+  } };
   readonly conversation: { input: { for(scope: EffectScope): { state: Observable<InputState> } } };
   readonly slots: {
     inject(name: 'conversation.input.dock', register: () => () => void): void;
@@ -42,7 +112,7 @@ export interface ClientContext extends EffectScope {
 }
 
 interface ReactExports {
-  createElement(type: string, props: Record<string, unknown>, ...children: unknown[]): unknown;
+  createElement<Props>(type: string | ((props: Props) => unknown), props: Props | null, ...children: unknown[]): unknown;
   useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
 }
 

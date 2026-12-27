@@ -7,10 +7,299 @@ window.__ModuleLoader__.load({
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').SessionSnapshot>} SessionSource */
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').InputState>} InputSource */
     /** @typedef {import('./dsh-contract').PendingSubmission} PendingSubmission */
-    /** @typedef {{ stage: 'submitting' | 'unconfirmed' } | { stage: 'accepted', evidence: PendingSubmission, waiting: boolean } | null} Receipt */
+    /** @typedef {import('./dsh-contract').SessionEvent} SessionEvent */
+    /** @typedef {import('./dsh-contract').ClientContext} ClientContext */
+    /** @typedef {{ responseAt?: number, bodyAt?: number, atSettlement?: boolean }} OutputTimes */
+    /** @typedef {OutputTimes & { startObservedMs?: number, outcome: 'running' | 'finished' | 'failed' | 'stopped' | 'unknown' }} AttemptTiming */
+    /** @typedef {AttemptTiming & { id?: string, anchor?: number, settlementSeq?: number }} Attempt */
+    /** @typedef {{ turn: number, step: number, attempts: Attempt[], closed: boolean }} Step */
+    /** @typedef {{ acceptedAt?: number, turn?: number, step?: number, attempts: AttemptTiming[], unavailable: boolean, closed: boolean }} Timing */
+    /** @typedef {{ stage: 'submitting' | 'unconfirmed' } | { stage: 'accepted', evidence: PendingSubmission, waiting: boolean, timing?: Timing } | null} Receipt */
 
-    /** @param {SessionSource} session @param {InputSource} input */
-    function observeReceipts(session, input) {
+    /** @param {unknown} value */
+    const nonEmpty = value => typeof value === 'string' && /\S/u.test(value);
+
+    /** @param {OutputTimes} times @param {import('./dsh-contract').ModelChunk} chunk @param {number} at @param {boolean} visible */
+    function recordOutput(times, chunk, at, visible) {
+      if (!Number.isSafeInteger(at)) return;
+      const block = chunk.type === 'block-end' ? chunk.block : undefined;
+      const body = (chunk.type === 'text-delta' && nonEmpty(chunk.text))
+        || (block?.type === 'text' && nonEmpty(block.text));
+      const output = body || (chunk.type === 'reasoning-delta' && nonEmpty(chunk.text))
+        || (chunk.type === 'tool-call-delta' && (nonEmpty(chunk.name)
+          || (nonEmpty(chunk.id) && nonEmpty(chunk.argumentsDelta))))
+        || (block?.type === 'reasoning' && nonEmpty(block.text))
+        || (block?.type === 'tool-call' && nonEmpty(block.name));
+      if (output) times.responseAt ??= at;
+      if (body && visible) times.bodyAt ??= at;
+    }
+
+    /** @param {OutputTimes} times @param {readonly import('./dsh-contract').StreamRecord[]} stream @param {boolean} visible */
+    function readOutput(times, stream, visible) {
+      for (const record of stream) {
+        if (times.responseAt !== undefined && (!visible || times.bodyAt !== undefined)) break;
+        if (record.type === 'chunk') {
+          recordOutput(times, record.chunk, record.time, visible);
+          continue;
+        }
+        if (record.type === 'tool-call-chunks' && nonEmpty(record.name)) {
+          times.responseAt ??= record.time0;
+        }
+        const pieces = record.type === 'tool-call-chunks' ? record.args : record.texts;
+        const first = pieces.findIndex(nonEmpty);
+        if (first < 0) continue;
+        let at = record.time0;
+        for (let index = 0; index < first; index++) at += record.dt[index];
+        if (!Number.isSafeInteger(at)) continue;
+        times.responseAt ??= at;
+        if (visible && record.type === 'text-chunks') times.bodyAt ??= at;
+      }
+    }
+
+    /** @param {SessionEvent} event @returns {AttemptTiming} */
+    function settledTiming(event) {
+      const { stream, message, interrupted } = event.data;
+      const visible = event.type === 'assistant/message';
+      /** @type {AttemptTiming} */
+      const timing = { outcome: visible ? interrupted ? 'stopped' : 'finished' : 'failed' };
+      readOutput(timing, stream ?? [], visible);
+      if (visible && timing.bodyAt === undefined && Number.isSafeInteger(event.time)) {
+        for (const block of message?.content ?? []) {
+          const body = block.type === 'text' && nonEmpty(block.text);
+          if (body || (block.type === 'reasoning' && nonEmpty(block.text))
+            || (block.type === 'tool-call' && nonEmpty(block.name))) {
+            if (timing.responseAt === undefined) {
+              timing.responseAt = event.time;
+              timing.atSettlement = true;
+            }
+            if (body) {
+              timing.bodyAt = event.time;
+              timing.atSettlement = true;
+              break;
+            }
+          }
+        }
+      }
+      return timing;
+    }
+
+    /** @param {ClientContext} ctx @param {import('./dsh-contract').SessionAddress} address @param {() => void} changed */
+    function followRequest(ctx, address, changed) {
+      const submittedAt = performance.now();
+      /** @type {Map<string, number>} */
+      const acceptedTimes = new Map();
+      /** @type {Map<string, { step: Step, seq: number }>} */
+      const admitted = new Map();
+      /** @type {Map<string, Step>} */
+      const steps = new Map();
+      /** @type {Map<number, AttemptTiming>} */
+      const pendingSettlements = new Map();
+      /** @type {Step | undefined} */
+      let openStep;
+      /** @type {{ step: Step, attempt: Attempt } | undefined} */
+      let live;
+      /** @type {string | undefined} */
+      let requestId;
+      /** @type {AbortController | undefined} */
+      let reader;
+      let unavailable = false;
+      let closed = false;
+      let disposed = false;
+      let replayFrom = Infinity;
+
+      const selected = () => requestId === undefined ? undefined : admitted.get(requestId)?.step;
+
+      /** @param {number | undefined} turn @param {number | undefined} step */
+      const findStep = (turn, step) => steps.get(`${turn}:${step}`);
+
+      function finishIfDone() {
+        if (!closed && selected()?.closed) {
+          closed = true;
+          reader?.abort();
+          disconnect();
+        }
+      }
+
+      function markStreamLost() {
+        if (live !== undefined) live.attempt.outcome = 'unknown';
+        live = undefined;
+      }
+
+      /** @param {Step} step @param {Attempt} attempt @param {number} seq @param {AttemptTiming} timing */
+      function settle(step, attempt, seq, timing) {
+        const duplicate = step.attempts.find(other => other !== attempt && other.settlementSeq === seq);
+        if (duplicate !== undefined) step.attempts.splice(step.attempts.indexOf(duplicate), 1);
+        attempt.settlementSeq = seq;
+        // A complete Host settlement can supply earlier output missed by the browser.
+        attempt.responseAt = timing.responseAt === undefined || attempt.responseAt === undefined
+          ? timing.responseAt ?? attempt.responseAt : Math.min(attempt.responseAt, timing.responseAt);
+        attempt.bodyAt = timing.bodyAt === undefined || attempt.bodyAt === undefined
+          ? timing.bodyAt ?? attempt.bodyAt : Math.min(attempt.bodyAt, timing.bodyAt);
+        attempt.atSettlement = timing.atSettlement;
+        attempt.outcome = timing.outcome;
+      }
+
+      /** @param {SessionEvent} event @param {boolean} replay @param {boolean} [canReadAdmission] */
+      function durable(event, replay, canReadAdmission = true) {
+        const { type, seq, time, data } = event;
+        if (type === 'agent/inbox/spliced' && canReadAdmission && Number.isSafeInteger(time)) {
+          for (const message of data.inserted ?? []) {
+            const { source } = message;
+            if (source?.kind === 'user' && source.rpcId !== undefined
+              && !acceptedTimes.has(source.rpcId)) acceptedTimes.set(source.rpcId, time);
+          }
+        } else if (type === 'step/start' && data.turn !== undefined && data.step !== undefined) {
+          openStep = findStep(data.turn, data.step)
+            ?? { turn: data.turn, step: data.step, attempts: [], closed: false };
+          steps.set(`${data.turn}:${data.step}`, openStep);
+        } else if (type === 'user/message' && event.surfaceOp === 'append' && openStep !== undefined) {
+          const source = data.source;
+          if (source?.kind === 'user' && source.rpcId !== undefined && !admitted.has(source.rpcId)) {
+            admitted.set(source.rpcId, { step: openStep, seq });
+          }
+        } else if (type === 'step/end' || type === 'turn/end') {
+          const step = type === 'step/end' ? findStep(data.turn, data.step) : openStep;
+          if (step?.turn === data.turn && step !== undefined) {
+            step.closed = true;
+            if (openStep === step) openStep = undefined;
+          }
+        } else if (type === 'assistant/attempt' || (type === 'assistant/message' && event.surfaceOp === 'append')) {
+          const step = findStep(data.turn, data.step);
+          if (step === undefined || step.attempts.some(attempt => attempt.settlementSeq === seq)) return;
+          const timing = settledTiming(event);
+          if (!replay && live?.step === step && seq > (live.attempt.anchor ?? -1)) {
+            pendingSettlements.set(seq, timing);
+          } else if (replay) {
+            const candidates = step.attempts.filter(attempt => attempt.settlementSeq === undefined
+              && attempt.anchor !== undefined && replayFrom <= attempt.anchor + 1 && attempt.anchor < seq);
+            const [attempt, extra] = candidates;
+            if (attempt !== undefined && extra === undefined) settle(step, attempt, seq, timing);
+            else step.attempts.push({ ...timing, settlementSeq: seq });
+          } else {
+            step.attempts.push({ ...timing, settlementSeq: seq });
+          }
+        }
+      }
+
+      /** @param {import('./dsh-contract').AttemptOpening} opening @param {boolean} observed */
+      function start(opening, observed) {
+        const step = findStep(opening.turn, opening.step);
+        if (step === undefined || step.closed) return;
+        const same = step.attempts.find(attempt => attempt.id === opening.attemptId && attempt.anchor === opening.startedAfterSeq);
+        /** @type {Attempt} */
+        const attempt = same ?? {
+          id: opening.attemptId,
+          anchor: opening.startedAfterSeq,
+          startObservedMs: observed ? performance.now() - submittedAt : undefined,
+          outcome: 'running',
+        };
+        if (same === undefined) step.attempts.push(attempt);
+        attempt.outcome = 'running';
+        live = { step, attempt };
+      }
+
+      /** @param {import('./dsh-contract').FollowFrame} frame */
+      function consume(frame) {
+        if (frame.type === 'snapshot') {
+          openStep = undefined;
+          pendingSettlements.clear();
+          replayFrom = frame.records[0]?.event.seq ?? Infinity;
+          // A truncated page can begin with a requeue instead of original admission.
+          for (const { event } of frame.records) durable(event, true, !frame.hasMore);
+          const opening = frame.assistantStream?.activeAttempt;
+          if (opening !== undefined) {
+            start(opening, false);
+            if (live !== undefined) readOutput(live.attempt, opening.stream, true);
+          }
+          unavailable = frame.assistantStream === undefined;
+        } else if (frame.type === 'event') {
+          durable(frame.event, false);
+        } else {
+          const signal = frame.frame;
+          if (signal.type === 'start') {
+            start(signal, true);
+          } else if (live?.attempt.id === signal.attemptId && live !== undefined) {
+            if (signal.type === 'chunk') {
+              const before = live.attempt.responseAt;
+              const bodyBefore = live.attempt.bodyAt;
+              recordOutput(live.attempt, signal.chunk, signal.time, true);
+              if (before === live.attempt.responseAt && bodyBefore === live.attempt.bodyAt) return;
+            } else {
+              const { outcome } = signal;
+              live.attempt.outcome = 'unknown';
+              if (outcome.kind === 'committed') {
+                const timing = pendingSettlements.get(outcome.seq);
+                if (timing !== undefined) {
+                  settle(live.step, live.attempt, outcome.seq, timing);
+                  pendingSettlements.delete(outcome.seq);
+                }
+              }
+              live = undefined;
+            }
+          }
+        }
+        finishIfDone();
+        changed();
+      }
+
+      async function connect() {
+        if (closed || disposed) return;
+        reader?.abort();
+        markStreamLost();
+        const controller = new AbortController();
+        reader = controller;
+        try {
+          for await (const frame of ctx.remote.session.follow({
+            address, assistantStream: true,
+            maxMessages: 40, turnWindow: { minMessages: 1, minTurns: 2 },
+          }, controller.signal)) {
+            if (controller.signal.aborted) break;
+            consume(frame);
+          }
+        } catch {
+          // Access and connection failures leave the last verified evidence in place.
+        } finally {
+          if (!controller.signal.aborted) {
+            unavailable = true;
+            markStreamLost();
+            changed();
+          }
+        }
+      }
+
+      const disconnect = ctx.on('connection/reset', () => { void connect(); });
+      void connect();
+      return {
+        /** @param {string} id */
+        track(id) {
+          requestId = id;
+          finishIfDone();
+        },
+        /** @returns {Timing} */
+        snapshot() {
+          const match = requestId === undefined ? undefined : admitted.get(requestId);
+          const step = match?.step;
+          const attempts = match === undefined ? [] : match.step.attempts.filter(attempt =>
+            attempt.anchor !== undefined ? attempt.anchor >= match.seq : (attempt.settlementSeq ?? -1) > match.seq);
+          return {
+            acceptedAt: requestId === undefined ? undefined : acceptedTimes.get(requestId),
+            turn: step?.turn,
+            step: step?.step,
+            attempts: attempts.map(({ id: _id, anchor: _anchor, settlementSeq: _seq, ...times }) => times),
+            closed: closed || step?.closed === true,
+            unavailable,
+          };
+        },
+        dispose() {
+          disposed = true;
+          reader?.abort();
+          disconnect();
+        },
+      };
+    }
+
+    /** @param {SessionSource} session @param {InputSource} input @param {ClientContext} ctx @param {string} sessionId */
+    function observeReceipts(session, input, ctx, sessionId) {
       /** @type {Set<() => void>} */
       const listeners = new Set();
       /** @type {Set<string>} */
@@ -20,6 +309,25 @@ window.__ModuleLoader__.load({
       let wasSending = false;
       /** @type {Receipt} */
       let receipt = null;
+      /** @type {ReturnType<typeof followRequest> | undefined} */
+      let follower;
+      let lastTiming = '';
+
+      /** @param {Receipt} next */
+      function publish(next) {
+        if (next === receipt) return;
+        receipt = next;
+        for (const listener of listeners) listener();
+      }
+
+      function publishTiming() {
+        if (receipt?.stage !== 'accepted' || follower === undefined) return;
+        const timing = follower.snapshot();
+        const serialized = JSON.stringify(timing);
+        if (serialized === lastTiming) return;
+        lastTiming = serialized;
+        publish({ ...receipt, timing });
+      }
 
       function update() {
         const snapshot = session.getSnapshot();
@@ -38,6 +346,9 @@ window.__ModuleLoader__.load({
 
         let next = receipt;
         if (sending && !wasSending) {
+          follower?.dispose();
+          lastTiming = '';
+          follower = followRequest(ctx, snapshot.subagent?.address ?? { kind: 'session', sessionId }, publishTiming);
           next = { stage: 'submitting' };
         } else if (!sending && receipt?.stage === 'submitting') {
           const [accepted, other] = newlyAccepted;
@@ -48,13 +359,17 @@ window.__ModuleLoader__.load({
               evidence: { requestId: accepted.requestId, placement: accepted.placement },
               waiting: accepted.placement === 'transcript' && turnPending,
             };
+          if (next.stage === 'accepted') follower?.track(next.evidence.requestId);
+          else {
+            follower?.dispose();
+            follower = undefined;
+          }
         } else if (receipt?.stage === 'accepted' && receipt.waiting && !turnPending) {
           next = { ...receipt, waiting: false };
         }
         wasSending = sending;
-        if (next === receipt) return;
-        receipt = next;
-        for (const listener of listeners) listener();
+        publish(next);
+        publishTiming();
       }
 
       const unsubscribeInput = input.subscribe(update);
@@ -70,6 +385,7 @@ window.__ModuleLoader__.load({
         dispose() {
           unsubscribeInput();
           unsubscribeSession();
+          follower?.dispose();
           listeners.clear();
         },
       };
@@ -80,12 +396,63 @@ window.__ModuleLoader__.load({
       if (receipt?.stage === 'submitting') return '正在提交';
       if (receipt?.stage === 'unconfirmed') return 'DSH 受理未确认，请查看会话记录';
       if (receipt?.stage === 'accepted') {
+        const attempts = receipt.timing?.attempts ?? [];
+        const current = attempts.at(-1);
+        const attemptLabel = attempts.length > 1 ? ` · 第 ${attempts.length} 次调用` : '';
+        if (current?.bodyAt !== undefined) return `DSH 已接收${attemptLabel} · 模型服务已响应 · 正文已开始`;
+        if (current?.responseAt !== undefined) return `DSH 已接收${attemptLabel} · 模型服务已响应`;
+        if (current?.outcome === 'running') return `DSH 已接收${attemptLabel} · 正在请求模型`;
+        if (current !== undefined || receipt.timing?.unavailable) return `DSH 已接收${attemptLabel} · 模型回音未确认`;
         if (receipt.evidence.placement === 'queued') return 'DSH 已接收 · 下一轮';
         if (receipt.evidence.placement === 'steering') return 'DSH 已接收 · 本轮下一步';
         if (receipt.waiting) return 'DSH 已接收 · 等待模型回应';
         return 'DSH 已接收';
       }
       return '';
+    }
+
+    /** @param {number} value */
+    const clock = value => new Date(value).toLocaleTimeString('zh-CN', {
+      hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hour12: false,
+    });
+
+    /** @param {number | undefined} time @param {number | undefined} acceptedAt @param {string} missing */
+    function outputTime(time, acceptedAt, missing) {
+      if (time === undefined) return missing;
+      if (acceptedAt === undefined || time < acceptedAt) return `${clock(time)} · 耗时不可确认`;
+      return `${clock(time)} · 受理后 ${time - acceptedAt} ms`;
+    }
+
+    const attemptOutcome = {
+      running: '进行中', finished: '已完成', failed: '已结束，未形成完整回复',
+      stopped: '已停止', unknown: '结算未确认',
+    };
+
+    /** @param {{ timing?: Timing }} props */
+    function TimingDetails({ timing }) {
+      const started = timing?.acceptedAt;
+      return createElement('details', { 'data-whale-timing': true },
+        createElement('summary', null, '本次计时'),
+        createElement('p', null, '回音和正文耗时从 DSH 首次确认入队起算。调用启动使用本页从原生提交起观测到的时间。'),
+        createElement('p', { 'data-whale-accepted': started ?? '' },
+          started === undefined ? 'DSH 已接收 · 受理时刻不可确认' : `DSH 受理 ${clock(started)}（计时起点）`),
+        timing?.unavailable ? createElement('p', null, '当前无法读取模型事件，已核实的记录仍可查看。') : null,
+        timing?.turn === undefined ? null : createElement('p', null, `首次写入第 ${timing.turn} 轮第 ${timing.step} 步`),
+        timing?.attempts.length ? createElement('ol', null, ...timing.attempts.map((attempt, index) =>
+          createElement('li', { key: index, 'data-whale-attempt': index + 1, 'data-whale-outcome': attempt.outcome },
+            createElement('div', null, attemptOutcome[attempt.outcome]),
+            createElement('dl', null,
+              createElement('dt', null, '模型调用'),
+              createElement('dd', { 'data-whale-call': attempt.startObservedMs ?? '' }, attempt.startObservedMs === undefined
+                ? '启动时刻不可确认' : `本页观测到启动，提交后约 ${Math.round(attempt.startObservedMs)} ms`),
+              createElement('dt', null, '模型回音'),
+              createElement('dd', { 'data-whale-response': attempt.responseAt ?? '' },
+                outputTime(attempt.responseAt, started, attempt.outcome === 'running' ? '等待有效输出' : '未确认')),
+              createElement('dt', null, '正文开始'),
+              createElement('dd', { 'data-whale-body': attempt.bodyAt ?? '' },
+                outputTime(attempt.bodyAt, started, attempt.outcome === 'running' ? '等待非空正文' : '未观测到正文'))),
+            attempt.atSettlement ? createElement('p', null, '部分时间取自已有输出的结算记录。') : null)))
+          : createElement('p', null, timing?.closed ? '该步未取得模型调用记录。' : '等待可关联的模型调用记录。'));
     }
 
     const unavailable = {
@@ -99,16 +466,18 @@ window.__ModuleLoader__.load({
       const receipt = useSyncExternalStore(source.subscribe, source.getSnapshot);
       const label = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt);
       return createElement('div', {
-        role: 'status',
-        'aria-atomic': 'true',
         'data-whale-express': receipts === undefined ? 'unavailable' : receipt?.stage ?? 'idle',
         style: label === '' ? undefined : {
-          display: 'flex', alignItems: 'center', gap: '0.45em', minWidth: 0,
+          minWidth: 0,
           padding: '0.25rem 0.65rem', borderRadius: '0.65rem',
           background: 'color-mix(in srgb, currentColor 6%, transparent)', fontSize: '0.83rem',
           overflowWrap: 'anywhere',
         },
-      }, label === '' ? null : createElement('span', { 'aria-hidden': 'true' }, '🐋✉️'), label);
+      }, createElement('div', {
+        role: 'status', 'aria-atomic': 'true',
+        style: label === '' ? undefined : { display: 'flex', alignItems: 'center', gap: '0.45em' },
+      }, label === '' ? null : createElement('span', { 'aria-hidden': 'true' }, '🐋✉️'), label),
+      receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null);
     }
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
@@ -130,7 +499,7 @@ window.__ModuleLoader__.load({
           if (current !== undefined) return { receipts: current };
 
           const input = ctx.conversation.input.for(binding.ctx).state;
-          const observer = observeReceipts(binding.session, input);
+          const observer = observeReceipts(binding.session, input, ctx, sessionId);
           const stop = binding.ctx.effect(() => () => {
             observer.dispose();
             byBinding.delete(binding);
@@ -142,6 +511,6 @@ window.__ModuleLoader__.load({
       }, ReceiptDock));
     }
 
-    return { inject: ['slots', 'sessions', 'conversation'], apply };
+    return { inject: ['slots', 'sessions', 'conversation', 'remote', 'remote.session'], apply };
   },
 });

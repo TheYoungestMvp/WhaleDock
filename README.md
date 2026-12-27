@@ -1,6 +1,6 @@
 # 小鲸快递 V0.1
 
-小鲸快递在 DeepSeek Harness（DSH）的原生输入框上方显示投递回执。V0.1 的本次开发对应 [Issue #2 首次消息受理](https://github.com/TheYoungestMvp/DSH_Plugin/issues/2) 和 [Issue #3 旧消息暂存能力实测](https://github.com/TheYoungestMvp/DSH_Plugin/issues/3)。完整需求见 [SPEC](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)。
+小鲸快递在 DeepSeek Harness（DSH）的原生输入框上方显示投递回执与本次请求计时。完整范围见 [SPEC](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)。
 
 ## 在 DSH Web 中加载
 
@@ -21,7 +21,9 @@ dsh --profile web --patch $whalePatch
 
 按 DSH 打印的本地地址打开原生界面。新建空白会话，从原生输入框发送一条普通消息。输入框进入原生发送阶段时显示「正在提交」。DSH 提供这条提交的受理回显后，同一状态行显示「DSH 已接收」。若原生输入框结束提交时仍无受理证据，状态行提示核对会话记录。
 
-受理记录保留在当前浏览器的会话绑定内。刷新或重新打开页面后，已退休的本地提交回显由 DSH 的原生历史承接。模型供应商响应、正文计时和紧急投递控制对应后续工单。
+展开「本次计时」查看 DSH 受理、模型调用启动、首个有效回音和首段正文。回音与正文耗时从宿主首次确认入队起算。调用启动使用当前页面观测到的时间，从原生提交起算。工具增量和有内容的推理可确认服务回音，正文时间等到首个非空正文。每次重试有独立的调用记录。宿主事件或起点缺失时，对应时间显示为不可确认。
+
+回执跟随当前浏览器里的本地提交。每条回执观察该消息首次写入的执行步骤。刷新或重新打开页面后，可在 DSH 原生会话历史中查看已退休的提交回显及结果。
 
 ## 卸载与重装
 
@@ -35,4 +37,4 @@ npm run typecheck
 npm pack --dry-run
 ```
 
-工单验收在真实 DSH 会话中执行。首发、会话切换、附件与卸载重装的实机证据见 Issue #2 验收记录。停止、重连和旧队列的实机证据见 Issue #3 验收记录。[Issue #2 验收记录](docs/acceptance-issue-2.md) · [Issue #3 验收记录](docs/acceptance-issue-3.md)
+工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md)

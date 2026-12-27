@@ -2,7 +2,7 @@
   "name": "whale-express",
   "version": "0.1.0",
   "private": true,
-  "description": "小鲸快递 · DeepSeek Harness 首次消息回执",
+  "description": "小鲸快递 · DeepSeek Harness 消息回执与本次请求计时",
   "type": "module",
   "exports": {
     ".": "./src/host.js",
@@ -30,7 +30,8 @@
     "src/client.js",
     "src/host.js",
     "docs/acceptance-issue-2.md",
-    "docs/acceptance-issue-3.md"
+    "docs/acceptance-issue-3.md",
+    "docs/acceptance-issue-4.md"
   ],
   "scripts": {
     "typecheck": "tsc --project tsconfig.json"
