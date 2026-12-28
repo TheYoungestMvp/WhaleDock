@@ -517,11 +517,14 @@ window.__ModuleLoader__.load({
     /** @typedef {import('./dsh-contract').QueueSelection} QueueSelection */
     /** @typedef {QueueSelection & { revision?: number }} QueueEntry */
     /** @typedef {{ original: QueueEntry, text: string, blocked?: boolean }} QueueDraft */
+    /** @typedef {import('./dsh-contract').MergeSelection & QueueEntry} MergeSelection */
+    /** @typedef {import('./dsh-contract').MergeConflict} MergeConflict */
+    /** @typedef {{ originals: MergeSelection[], selections: MergeSelection[], text: string, outcome: 'review' | 'conflict' | 'manual' | 'applied' | 'unknown', conflicts?: readonly MergeConflict[], manualResults?: Readonly<Record<string, string>>, note?: string }} MergeDraft */
     /** @typedef {{ turn: number, step: number }} StepLocation */
     /** @typedef {{ seq: number, time: number }} EventPosition */
     /** @typedef {StepLocation & EventPosition} Postmark */
     /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, postmark?: Postmark, revision?: number, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
-    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, queue?: QueueEntry }} Letter */
+    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, parts?: readonly string[], status: InboxRecord['status'] | 'accepted', observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, queue?: QueueEntry }} Letter */
 
     const inboxTargets = /** @type {const} */ (['next-step', 'next-turn']);
 
@@ -720,6 +723,8 @@ window.__ModuleLoader__.load({
             : pendingRow !== undefined ? 'queued' : 'unknown';
           const message = status === 'queued' ? pendingRow?.message ?? record.message : record.message;
           const target = status === 'queued' ? pendingRow?.target ?? record.target : record.target;
+          const content = message.content.map(block => block.type === 'text' ? block.text : undefined);
+          const parts = content.length > 0 && content.every(part => typeof part === 'string') ? content : undefined;
           const requestId = message.source.rpcId;
           if (requestId !== undefined) acceptedEchoes.delete(requestId);
           if ((status === 'queued' || status === 'claimed') && !observed.has(id)) observed.set(id, now);
@@ -731,17 +736,16 @@ window.__ModuleLoader__.load({
             if (afterSeq !== undefined) {
               const above = projection?.[target][index - 1];
               const below = projection?.[target][index + 1];
-              const parts = message.content.map(block => block.type === 'text' ? block.text : undefined);
               queue = { id, target, index, afterSeq, revision: record.revision,
                 above: above?.source.kind === 'user' ? above.id : undefined,
                 below: below?.source.kind === 'user' ? below.id : undefined,
-                parts: parts.length && parts.every(part => typeof part === 'string') ? parts : undefined,
+                parts,
               };
             }
           }
           if (postmark !== undefined && fold.respondedSteps.has(stepKey(postmark))) confirmedResponses.add(id);
           next.push({
-            id, requestId, target, status, postmark, queue, text: preview(message),
+            id, requestId, target, status, postmark, queue, parts, text: preview(message),
             responseConfirmed: confirmedResponses.has(id),
             observedAt: observed.get(id),
             waitMs: postmark !== undefined && admission !== undefined && admission.seq < postmark.seq
@@ -809,7 +813,8 @@ window.__ModuleLoader__.load({
 
     /** @param {QueueEntry} original @param {QueueEntry | undefined} current */
     function sameQueuedText(original, current) {
-      return current !== undefined && original.target === current.target && original.index === current.index
+      return current !== undefined && original.id === current.id
+        && original.target === current.target && original.index === current.index
         && (current.revision ?? -1) <= original.afterSeq
         && JSON.stringify(original.parts) === JSON.stringify(current.parts);
     }
@@ -823,25 +828,46 @@ window.__ModuleLoader__.load({
       invalid: 'DSH 拒绝了这次操作。',
     };
 
+    const mergeFallback = {
+      queues: '所选原信分布在不同队列，可逐条核对与处理。',
+      span: '所选原信之间有其他消息，可逐条核对与处理。',
+      unsupported: '当前宿主无法一次替换所选原信，可逐条核对与处理。',
+    };
+
+    /**
+     * @param {Letter | undefined} letter
+     * @returns {MergeSelection | undefined}
+     */
+    function mergeSelection(letter) {
+      const queue = letter?.queue;
+      return queue?.parts === undefined ? undefined : { ...queue, parts: queue.parts };
+    }
+
     /**
      * @param {import('./dsh-contract').SessionBinding} binding
      * @param {ClientContext} ctx
      * @param {ReturnType<typeof observeLetters>} letters
      * @param {Map<string, QueueDraft>} drafts
+     * @param {Map<string, MergeDraft>} merges
      */
-    function manageLetters({ session }, ctx, letters, drafts) {
+    function manageLetters({ session }, ctx, letters, drafts, merges) {
       const { sessionId } = session;
       const lifetime = new AbortController();
       /** @type {Set<() => void>} */
       const listeners = new Set();
-      /** @type {{ access: 'checking' | 'unavailable' | 'ready', reorder: boolean, busy: boolean, draft?: QueueDraft, notice: string }} */
-      let state = { access: 'checking', reorder: false, busy: false, draft: drafts.get(sessionId), notice: '' };
+      /** @type {{ access: 'checking' | 'unavailable' | 'ready', reorder: boolean, busy: boolean, draft?: QueueDraft, selected: readonly string[], merge?: MergeDraft, notice: string }} */
+      let state = { access: 'checking', reorder: false, busy: false, draft: drafts.get(sessionId),
+        selected: [], merge: merges.get(sessionId), notice: '' };
       let active = false;
       let probeId = 0;
 
       /** @param {Partial<typeof state>} changes */
       function publish(changes) {
         if (lifetime.signal.aborted) return;
+        if ('merge' in changes) {
+          if (changes.merge === undefined) merges.delete(sessionId);
+          else merges.set(sessionId, changes.merge);
+        }
         state = { ...state, ...changes };
         if (state.draft === undefined) drafts.delete(sessionId);
         else drafts.set(sessionId, state.draft);
@@ -879,6 +905,53 @@ window.__ModuleLoader__.load({
       /** @param {string} id */
       const current = id => letters.getSnapshot().find(letter => letter.id === id)?.queue;
 
+      /** @param {readonly string[]} ids */
+      function selectedNow(ids) {
+        const selected = new Set(ids);
+        // Mailbox order follows the host inbox: next step first, then next turn.
+        return letters.getSnapshot().flatMap(letter => {
+          const entry = selected.has(letter.id) ? mergeSelection(letter) : undefined;
+          return entry === undefined ? [] : [entry];
+        });
+      }
+
+      function ready() {
+        return active && !state.busy && state.access === 'ready' && session.getSnapshot().openState === 'open'
+          && ctx.connection.state.getSnapshot() === 'connected';
+      }
+
+      async function confirmMerge() {
+        const { merge } = state;
+        if (!ready() || !merge || merge.outcome !== 'review') return;
+        if (!nonEmpty(merge.text)) {
+          publish({ merge: { ...merge, note: '整理草稿不能全为空白。' } });
+          return;
+        }
+        // If the page disconnects while waiting, reopening the draft must keep the result uncertain.
+        publish({ busy: true, merge: { ...merge, outcome: 'unknown', note: undefined } });
+        const result = await call({ sessionId, kind: 'merge', selections: merge.selections, text: merge.text });
+        if (result.kind === 'merge-applied') {
+          publish({ busy: false, merge: { ...merge, outcome: 'applied', note: 'DSH 已确认合并，结果保留在第一封原信的位置。' } });
+        } else if (result.kind === 'merge-conflict' && 'conflicts' in result && Array.isArray(result.conflicts)) {
+          publish({ busy: false, merge: { ...merge, outcome: 'conflict', conflicts: result.conflicts,
+            note: '队列已变化或未能完成核对。原队列未因本次确认而改变，整理草稿已保留。' } });
+        } else if (result.kind === 'merge-manual' && 'reason' in result
+          && typeof result.reason === 'string' && Object.hasOwn(mergeFallback, result.reason)) {
+          const reason = /** @type {keyof typeof mergeFallback} */ (result.reason);
+          publish({ busy: false, merge: { ...merge, outcome: 'manual', note: mergeFallback[reason] } });
+        } else {
+          publish({ busy: false, merge: { ...merge, outcome: 'unknown',
+            note: '合并结果待核实。请先核对每条原信和整理草稿。' } });
+        }
+      }
+
+      /** @param {string} id @param {string} notice */
+      function manualResult(id, notice) {
+        const { merge } = state;
+        if (merge?.outcome !== 'manual' || !merge.originals.some(original => original.id === id)) return merge;
+        return { ...merge, manualResults: { ...merge.manualResults, [id]: notice } };
+      }
+
       function reconcileDraft() {
         const { draft, busy } = state;
         if (draft && !busy && !draft.blocked && !sameQueuedText(draft.original, current(draft.original.id))) {
@@ -890,7 +963,7 @@ window.__ModuleLoader__.load({
       async function mutate(original, action) {
         if (state.busy || state.access !== 'ready' || ctx.connection.state.getSnapshot() !== 'connected') return;
         if (!sameQueuedText(original, current(original.id))) {
-          publish({ notice: queueResults.changed });
+          publish({ notice: queueResults.changed, merge: manualResult(original.id, queueResults.changed) });
           reconcileDraft();
           return;
         }
@@ -900,7 +973,8 @@ window.__ModuleLoader__.load({
         const notice = typeof key === 'string' && Object.hasOwn(queueResults, key)
           ? queueResults[/** @type {keyof typeof queueResults} */ (key)] : queueResults.unknown;
         const draft = state.draft;
-        publish({ busy: false, notice, draft: action.kind !== 'edit' || draft === undefined ? draft
+        publish({ busy: false, notice, merge: manualResult(original.id, notice),
+          draft: action.kind !== 'edit' || draft === undefined ? draft
           : key === 'applied' ? undefined : { ...draft, blocked: true } });
       }
 
@@ -925,9 +999,59 @@ window.__ModuleLoader__.load({
           void probe();
           return () => { active = false; };
         },
+        /** @param {string} id */
+        toggleSelection(id) {
+          if (!ready() || state.draft || state.merge) return;
+          const selected = state.selected.includes(id) ? state.selected.filter(item => item !== id)
+            : current(id)?.parts === undefined ? state.selected : [...state.selected, id];
+          if (selected !== state.selected) publish({ selected });
+        },
+        startMerge() {
+          if (!ready() || state.draft || state.merge) return;
+          const originals = selectedNow(state.selected);
+          if (originals.length < 2) return;
+          publish({ selected: [], notice: '', merge: { originals, selections: originals,
+            text: originals.map(original => original.parts.join('\n')).join('\n\n'), outcome: 'review' } });
+        },
+        /** @param {string} text */
+        writeMerge(text) {
+          const { merge } = state;
+          if (merge && !state.busy && merge.outcome !== 'applied') publish({ merge: { ...merge, text } });
+        },
+        confirmMerge,
+        reviewMerge() {
+          const { merge } = state;
+          if (!ready() || !merge || merge.outcome !== 'conflict') return;
+          const selections = selectedNow(merge.originals.map(original => original.id));
+          publish({ merge: { ...merge, selections, conflicts: undefined,
+            outcome: selections.length < 2 ? 'manual' : 'review',
+            note: selections.length < 2 ? '仍待处理的纯文本不足两条，可核对后逐条处理。'
+              : '已按当前队列重新选入待发纯文本。草稿仍保留，请核对已领取或改动的内容后再确认。' } });
+        },
+        manualMerge() {
+          const { merge } = state;
+          if (!ready() || !merge || merge.outcome !== 'unknown') return;
+          publish({ merge: { ...merge, outcome: 'manual', note: '请根据队列和回执逐条处理。' } });
+        },
+        async copyMerge() {
+          const { merge } = state;
+          if (!merge || merge.outcome !== 'manual' || !nonEmpty(merge.text) || state.busy) return;
+          let notice;
+          try {
+            await navigator.clipboard.writeText(merge.text);
+            notice = '已复制整理草稿。';
+          } catch {
+            notice = '请在整理草稿中手动选中文字并复制。';
+          }
+          if (state.merge === merge) publish({ notice });
+        },
+        closeMerge() {
+          if (!state.busy && !state.draft) publish({ merge: undefined, notice: '' });
+        },
         /** @param {QueueEntry} original */
         edit(original) {
-          if (!original.parts || state.draft || state.busy || state.access !== 'ready') return;
+          if (!original.parts || state.draft || state.busy || state.access !== 'ready'
+            || (state.merge && state.merge.outcome !== 'manual')) return;
           publish({ draft: { original, text: original.parts.join('\n') }, notice: '' });
           reconcileDraft();
         },
@@ -955,7 +1079,7 @@ window.__ModuleLoader__.load({
         },
         /** @param {QueueEntry} original @param {Exclude<QueueAction, { kind: 'edit' }>} action */
         change(original, action) {
-          if (!state.draft) void mutate(original, action);
+          if (!state.draft && (!state.merge || state.merge.outcome === 'manual')) void mutate(original, action);
         },
         dispose() {
           lifetime.abort();
@@ -1015,10 +1139,17 @@ window.__ModuleLoader__.load({
       const wait = waitMs !== undefined ? `入队至写入 ${waitMs} ms`
         : active && observedAt !== undefined ? `距本页首次观察约 ${Math.floor(Math.max(0, now - observedAt) / 1000)} 秒` : '等待时间未知';
       const destination = target === undefined ? undefined : queueLabel(target);
-      const locked = controls.busy || controls.draft !== undefined;
+      const selecting = controls.merge === undefined;
+      const locked = controls.busy || controls.draft !== undefined || (!selecting && controls.merge?.outcome !== 'manual');
       const actions = queue === undefined || controls.access !== 'ready' ? null : createElement('div', {
         style: { display: 'flex', alignItems: 'baseline', gap: '0.35rem', flexWrap: 'wrap', marginBlock: '0.2rem' },
-      }, queue.parts === undefined ? '含附件或其他非文本内容，已保留原条' : queueButton('编辑', () => management.edit(queue), locked),
+      }, selecting && queue.parts !== undefined ? createElement('label', {
+        style: { display: 'inline-flex', alignItems: 'center', gap: '0.25rem' },
+      }, createElement('input', {
+        type: 'checkbox', checked: controls.selected.includes(id), disabled: locked,
+        onChange: () => management.toggleSelection(id),
+      }), '选入整理') : null,
+      queue.parts === undefined ? '含附件或其他非文本内容，已保留原条' : queueButton('编辑', () => management.edit(queue), locked),
       queue.parts === undefined ? null : queueButton('撤回', () => management.change(queue, { kind: 'remove' }), locked),
       controls.reorder && queue.above !== undefined ? queueButton('上移', () => management.change(queue, { kind: 'move', direction: 'above' }), locked) : null,
       controls.reorder && queue.below !== undefined ? queueButton('下移', () => management.change(queue, { kind: 'move', direction: 'below' }), locked) : null);
@@ -1065,6 +1196,75 @@ window.__ModuleLoader__.load({
           queueButton('放弃草稿', management.discard, busy)));
     }
 
+    const conflictLabel = {
+      missing: '已离开原队列', target: '已转入其他队列', position: '队列位置已变化',
+      content: '内容已变化', revision: '队列记录已变化',
+    };
+
+    /** @param {MergeSelection} original @param {Letter | undefined} latest @param {MergeConflict | undefined} conflict */
+    function mergeRowChange(original, latest, conflict) {
+      if (conflict && conflict.kind !== 'missing') return conflictLabel[conflict.kind];
+      const queue = latest?.queue;
+      if (queue === undefined) return conflict?.kind === 'missing' ? conflictLabel.missing : '';
+      if (queue.target !== original.target) return conflictLabel.target;
+      if (JSON.stringify(queue.parts) !== JSON.stringify(original.parts)) return conflictLabel.content;
+      if (queue.index !== original.index) return conflictLabel.position;
+      return sameQueuedText(original, queue) ? '' : conflictLabel.revision;
+    }
+
+    /** @param {{ letters: Letter[], management: QueueManagement, controls: QueueManagementState }} props */
+    function MergeEditor({ letters, management, controls }) {
+      const { merge, busy, access, draft } = controls;
+      if (merge === undefined) return null;
+      const byId = new Map(letters.map(letter => [letter.id, letter]));
+      const conflicts = new Map(merge.conflicts?.map(conflict => [conflict.id, conflict]));
+      const included = new Set(merge.selections.map(selection => selection.id));
+      const applied = merge.outcome === 'applied';
+      const columns = { display: 'grid', gap: '0.6rem', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 11rem), 1fr))' };
+      const preserve = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0 };
+      return createElement('section', { 'aria-label': '整理待发消息', 'data-whale-merge-outcome': merge.outcome, style: { marginBlock: '0.4rem', display: 'grid', gap: '0.45rem' } },
+        createElement('div', { style: columns },
+          createElement('div', null, createElement('strong', null, '原文与最新状态'),
+            createElement('ol', { style: { marginBlock: '0.2rem', paddingInlineStart: '1.25rem', maxHeight: '10rem', overflowY: 'auto' } },
+              ...merge.originals.map(original => {
+                const latest = byId.get(original.id);
+                const conflict = conflicts.get(original.id);
+                const change = mergeRowChange(original, latest, conflict);
+                const position = latest?.queue === undefined ? '' : ' · ' + (latest.queue.index + 1) + ' 位';
+                const currentText = latest?.parts?.join('\n') ?? latest?.text;
+                const originalText = original.parts.join('\n');
+                return createElement('li', { key: original.id, 'data-whale-merge-original': original.id, style: { paddingBlock: '0.2rem' } },
+                  createElement('div', null, queueLabel(original.target), ' · ', original.index + 1, ' 位'),
+                  createElement('p', { style: preserve }, originalText),
+                  createElement('div', null, '当前 · ', letterStatus[latest?.status ?? 'unknown'],
+                    latest?.target === undefined ? '' : ' · ' + queueLabel(latest.target), position),
+                  change ? createElement('div', null, change) : null,
+                  currentText !== undefined && currentText !== originalText
+                    ? createElement('p', { style: preserve }, '当前原信 ', currentText) : null,
+                  included.has(original.id) ? null : createElement('div', null, '未选入本次确认'),
+                  applied && included.has(original.id) ? createElement('div', null,
+                    original.id === merge.selections[0]?.id ? '此处保留合并后的待发消息' : '已合入整理稿，原条已撤回') : null,
+                  merge.manualResults?.[original.id] ? createElement('div', null, merge.manualResults[original.id]) : null);
+              }))),
+          createElement('label', null, createElement('strong', null, '整理草稿'), createElement('textarea', {
+            'aria-label': '整理草稿', rows: 5, value: merge.text, readOnly: busy || applied,
+            style: { display: 'block', width: '100%', resize: 'vertical', background: 'transparent', color: 'inherit',
+              border: '1px solid color-mix(in srgb, currentColor 35%, transparent)', borderRadius: '0.35rem', padding: '0.25rem' },
+            onChange(/** @type {{ currentTarget: HTMLTextAreaElement }} */ event) { management.writeMerge(event.currentTarget.value); },
+          }))),
+        createElement('div', { role: 'status' }, busy && merge.outcome === 'unknown' ? '正在核对宿主队列。'
+          : merge.note ?? (merge.outcome === 'unknown' ? '合并结果待核实。请先核对当前原信。' : '')),
+        merge.outcome === 'manual' ? createElement('p', { style: { margin: 0 } },
+          '可用下方队列中的编辑和撤回逐条处理。核对原信去向后，可复制草稿并在 DSH 输入框按需发送。') : null,
+        createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '0.35rem' } },
+          (merge.outcome === 'review' || merge.outcome === 'conflict' || (busy && merge.outcome === 'unknown'))
+            ? queueButton('确认合并', management.confirmMerge, merge.outcome !== 'review' || busy || access !== 'ready') : null,
+          merge.outcome === 'conflict' ? queueButton('以当前队列重新核对', management.reviewMerge, busy || access !== 'ready') : null,
+          merge.outcome === 'unknown' && !busy ? queueButton('核对后手动处理', management.manualMerge, access !== 'ready') : null,
+          merge.outcome === 'manual' ? queueButton('复制整理稿', management.copyMerge, busy || !nonEmpty(merge.text)) : null,
+          queueButton(applied ? '完成核对' : '放弃整理草稿', management.closeMerge, busy || draft !== undefined)));
+    }
+
     /** @param {{ letters: Letter[], management: QueueManagement }} props */
     function LetterList({ letters, management }) {
       const [open, setOpen] = useState(() => false);
@@ -1078,7 +1278,8 @@ window.__ModuleLoader__.load({
         const timer = setInterval(() => setNow(performance.now()), 1000);
         return () => clearInterval(timer);
       }, [ticking]);
-      if (letters.length === 0 && controls.draft === undefined) return null;
+      if (letters.length === 0 && controls.draft === undefined && controls.merge === undefined) return null;
+      const selectedCount = letters.filter(letter => controls.selected.includes(letter.id) && letter.queue?.parts !== undefined).length;
       let availability;
       if (letters.some(letter => letter.status === 'queued')) {
         if (controls.access === 'checking') availability = '正在核对队列操作权限。';
@@ -1097,6 +1298,9 @@ window.__ModuleLoader__.load({
       availability ? createElement('p', { style: { marginBlock: '0.3rem' } }, availability) : null,
       controls.notice ? createElement('div', { role: 'status' }, controls.notice) : null,
       createElement(QueueEditor, { letters, management, controls }),
+      createElement(MergeEditor, { letters, management, controls }),
+      selectedCount > 0 ? queueButton('整理所选消息', management.startMerge,
+        selectedCount < 2 || controls.busy || controls.draft !== undefined || controls.access !== 'ready') : null,
       createElement('ol', { style: { maxHeight: '11rem', overflowY: 'auto', margin: '0.35rem 0', paddingInlineStart: '1.6rem' } },
         ...groupLetters(letters).map(group => {
           const [first] = group;
@@ -1138,10 +1342,13 @@ window.__ModuleLoader__.load({
       const byBinding = new Map();
       /** @type {Map<string, QueueDraft>} */
       const drafts = new Map();
+      /** @type {Map<string, MergeDraft>} */
+      const merges = new Map();
 
       ctx.effect(() => () => {
         for (const observer of byBinding.values()) observer.stop();
         drafts.clear();
+        merges.clear();
       });
 
       ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
@@ -1156,7 +1363,7 @@ window.__ModuleLoader__.load({
           const input = ctx.conversation.input.for(binding.ctx).state;
           const receipts = observeReceipts(binding.session, input, ctx, sessionId);
           const letters = observeLetters(binding, ctx.connection.state);
-          const management = manageLetters(binding, ctx, letters, drafts);
+          const management = manageLetters(binding, ctx, letters, drafts, merges);
           const stop = binding.ctx.effect(() => () => {
             management.dispose();
             receipts.dispose();

@@ -74,6 +74,13 @@ export interface QueueSelection {
   readonly below?: string;
 }
 
+export type MergeSelection = QueueSelection & { readonly parts: readonly string[] };
+
+export interface MergeConflict {
+  readonly id: string;
+  readonly kind: 'missing' | 'target' | 'position' | 'content' | 'revision';
+}
+
 export type QueueAction = { readonly kind: 'edit'; readonly text: string }
   | { readonly kind: 'remove' }
   | { readonly kind: 'move'; readonly direction: 'above' | 'below' };
@@ -81,14 +88,18 @@ export type QueueAction = { readonly kind: 'edit'; readonly text: string }
 export type QueueRequest = { readonly sessionId: string } & (
   { readonly kind: 'capabilities' }
   | { readonly kind: 'mutate'; readonly selection: QueueSelection; readonly action: QueueAction }
+  | { readonly kind: 'merge'; readonly selections: readonly MergeSelection[]; readonly text: string }
 );
 
 export type QueueResult = { readonly kind: 'capabilities'; readonly edit: boolean; readonly reorder: boolean }
-  | { readonly kind: 'applied' | 'changed' | 'missing' | 'unknown' | 'unavailable' | 'invalid' };
+  | { readonly kind: 'applied' | 'changed' | 'missing' | 'unknown' | 'unavailable' | 'invalid' }
+  | { readonly kind: 'merge-applied' }
+  | { readonly kind: 'merge-conflict'; readonly conflicts: readonly MergeConflict[] }
+  | { readonly kind: 'merge-manual'; readonly reason: 'queues' | 'span' | 'unsupported' };
 
 type RpcResult = { readonly ok: true; readonly value: unknown } | { readonly ok: false };
 
-interface HostAgent {
+export interface HostAgent {
   readonly session: {
     readonly header: { readonly origin?: string };
     readonly seq: number;
