@@ -14,6 +14,7 @@ export interface SessionSnapshot {
   readonly pendingSubmissions: readonly PendingSubmission[];
   readonly awaitingFirstTurn: boolean;
   readonly running: boolean;
+  readonly removed: boolean;
   readonly openState: 'cold' | 'loading' | 'open' | 'error';
   readonly subagent?: { readonly address: SubagentAddress } | null;
 }
@@ -26,9 +27,14 @@ interface EffectScope {
   effect(start: () => () => void): () => void;
 }
 
+type AcceptedCommand = { readonly ok: true; readonly value: { readonly accepted: true } } | { readonly ok: false };
+
 export interface SessionBinding {
   readonly ctx: EffectScope;
   readonly session: Observable<SessionSnapshot> & {
+    readonly sessionId: string;
+    cancel(): Promise<AcceptedCommand>;
+    prompt(content: { type: 'text'; text: string }[], mode: 'queue', signal: undefined, requestId: string): Promise<AcceptedCommand>;
     readonly projections: {
       faceOf(key: 'inbox'): Observable<Inbox | undefined>;
       seqOf(key: 'inbox'): number | undefined;
@@ -74,6 +80,7 @@ export interface SessionEvent {
   readonly data: {
     readonly id?: string;
     readonly turn?: number;
+    readonly reason?: { readonly kind: string };
     readonly step?: number;
     readonly source?: InboxMessage['source'];
     readonly content?: InboxMessage['content'];
@@ -160,6 +167,8 @@ interface ReactExports {
   createElement<Props>(type: string | ((props: Props) => unknown), props: Props | null, ...children: unknown[]): unknown;
   useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
   useState<T>(initial: () => T): [T, (value: T) => void];
+  useMemo<T>(calculate: () => T, dependencies: readonly unknown[]): T;
+  useRef<T>(initial: T): { current: T };
   useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
 }
 
