@@ -565,7 +565,7 @@ window.__ModuleLoader__.load({
     /** @typedef {{ deliveries: number, shellPicked: boolean }} GrowthDay */
     /** @typedef {SavedGrowth & { shellAvailable: boolean }} GrowthProgress */
     /** @typedef {{ status: 'loading' | 'ready' | 'error', progress: GrowthProgress }} GrowthSnapshot */
-    /** @typedef {{ kind: 'delivery', deliveries: readonly GrowthDelivery[] } | { kind: 'shell' } | { kind: 'equip', decoration: Decoration }} GrowthChange */
+    /** @typedef {{ kind: 'shell' } | { kind: 'equip', decoration: Decoration }} GrowthChange */
 
     /** @type {SavedGrowth} */
     const emptyGrowth = { points: 0, deliveries: 0, shells: 0, firstFollowUp: false, equipped: 'none' };
@@ -581,8 +581,9 @@ window.__ModuleLoader__.load({
     /** @param {number} time */
     const growthDay = time => new Date(time).toLocaleDateString('sv-SE');
 
-    /** @param {IDBTransaction} tx @param {string} today @param {GrowthChange} [change] */
-    async function updateGrowth(tx, today, change) {
+    /** @param {IDBTransaction} tx @param {string} today @param {readonly GrowthDelivery[]} deliveries
+     * @param {GrowthChange} [change] */
+    async function updateGrowth(tx, today, deliveries, change) {
       const progress = tx.objectStore('progress');
       const ledger = tx.objectStore('deliveries');
       const [saved, savedDay] = await Promise.all([
@@ -594,32 +595,32 @@ window.__ModuleLoader__.load({
       const days = new Map([[today, todayState]]);
       let changed = false;
 
-      if (change?.kind === 'delivery') {
-        for (const { id, time, followUp } of change.deliveries) {
-          if (await readGrowthRequest(ledger.getKey(id)) !== undefined) continue;
-          // The reward and its unique host identity commit together across windows.
-          ledger.add(true, id);
-          changed = true;
-          const date = growthDay(time);
-          let day = days.get(date);
-          if (day === undefined) {
-            day = /** @type {GrowthDay | undefined} */ (await readGrowthRequest(progress.get(date)))
-              ?? { deliveries: 0, shellPicked: false };
-            days.set(date, day);
-          }
-          if (day.deliveries < 2) {
-            day.deliveries += 1;
-            state.points += 1;
-            progress.put(day, date);
-          }
-          if (state.deliveries === 0) state.points += 1;
-          state.deliveries += 1;
-          if (followUp && !state.firstFollowUp) {
-            state.firstFollowUp = true;
-            state.points += 1;
-          }
+      for (const { id, time, followUp } of deliveries) {
+        if (await readGrowthRequest(ledger.getKey(id)) !== undefined) continue;
+        // The reward and its unique host identity commit together across windows.
+        ledger.add(true, id);
+        changed = true;
+        const date = growthDay(time);
+        let day = days.get(date);
+        if (day === undefined) {
+          day = /** @type {GrowthDay | undefined} */ (await readGrowthRequest(progress.get(date)))
+            ?? { deliveries: 0, shellPicked: false };
+          days.set(date, day);
         }
-      } else if (change?.kind === 'shell' && !todayState.shellPicked) {
+        if (day.deliveries < 2) {
+          day.deliveries += 1;
+          state.points += 1;
+          progress.put(day, date);
+        }
+        if (state.deliveries === 0) state.points += 1;
+        state.deliveries += 1;
+        if (followUp && !state.firstFollowUp) {
+          state.firstFollowUp = true;
+          state.points += 1;
+        }
+      }
+
+      if (change?.kind === 'shell' && !todayState.shellPicked) {
         todayState.shellPicked = true;
         progress.put(todayState, today);
         state.shells += 1;
@@ -640,6 +641,8 @@ window.__ModuleLoader__.load({
       const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(databaseName);
       /** @type {Set<() => void>} */
       const listeners = new Set();
+      /** @type {Map<string, GrowthDelivery>} */
+      const unsavedDeliveries = new Map();
       /** @type {GrowthSnapshot} */
       let snapshot = { status: 'loading', progress: { ...emptyGrowth, shellAvailable: false } };
       let pending = Promise.resolve();
@@ -668,16 +671,20 @@ window.__ModuleLoader__.load({
             db = await readGrowthRequest(request);
             if (disposed) return;
 
-            const tx = db.transaction(['progress', 'deliveries'], change === undefined ? 'readonly' : 'readwrite');
+            const deliveries = [...unsavedDeliveries.values()];
+            const writable = change !== undefined || deliveries.length > 0;
+            const tx = db.transaction(['progress', 'deliveries'], writable ? 'readwrite' : 'readonly');
             const complete = new Promise((resolve, reject) => {
               tx.oncomplete = () => resolve(undefined);
               tx.onabort = () => reject(tx.error);
             });
-            const update = updateGrowth(tx, growthDay(Date.now()), change).catch(error => {
+            const update = updateGrowth(tx, growthDay(Date.now()), deliveries, change).catch(error => {
               try { tx.abort(); } catch { /* IndexedDB already aborted the transaction. */ }
               throw error;
             });
             const [{ progress, changed }] = await Promise.all([update, complete]);
+            // Retain verified writes until commit so focus or the next operation can retry them.
+            for (const { id } of deliveries) unsavedDeliveries.delete(id);
             publish({ status: 'ready', progress });
             if (changed && !disposed) channel?.postMessage(null);
           } catch {
@@ -709,7 +716,11 @@ window.__ModuleLoader__.load({
         },
         /** @param {readonly GrowthDelivery[]} deliveries */
         recordDeliveries(deliveries) {
-          return deliveries.length === 0 ? Promise.resolve() : schedule({ kind: 'delivery', deliveries });
+          if (deliveries.length === 0) return;
+          for (const delivery of deliveries) {
+            if (!unsavedDeliveries.has(delivery.id)) unsavedDeliveries.set(delivery.id, delivery);
+          }
+          void schedule();
         },
         pickShell: () => schedule({ kind: 'shell' }),
         /** @param {Decoration} decoration */
@@ -720,6 +731,7 @@ window.__ModuleLoader__.load({
           window.removeEventListener('focus', refresh);
           channel?.close();
           listeners.clear();
+          unsavedDeliveries.clear();
         },
       };
     }
@@ -751,7 +763,7 @@ window.__ModuleLoader__.load({
             else if (written?.id) writes.push({ id: `message:${written.id}`, time, followUp: openStep > 1 });
           }
         }
-        void growth.recordDeliveries(writes);
+        growth.recordDeliveries(writes);
       }
 
       function rebuild() {
@@ -1193,15 +1205,15 @@ window.__ModuleLoader__.load({
 
       /** @param {Decoration} decoration */
       function option(decoration) {
-        const cost = decorationPoints[decoration];
-        const unlocked = points >= cost;
+        const unlockAt = decorationPoints[decoration];
+        const unlocked = points >= unlockAt;
         const selected = decoration === equipped;
         return createElement('li', { key: decoration },
           createElement('button', {
             type: 'button', disabled: !ready || !unlocked, 'aria-pressed': selected,
             onClick: () => { void growth.equip(decoration); },
           }, decorationNames[decoration]),
-          selected ? '已佩戴' : unlocked ? '已解锁' : `${cost} 成长值解锁`);
+          selected ? '已佩戴' : unlocked ? '已解锁' : `${unlockAt} 成长值解锁`);
       }
 
       return createElement('div', { 'data-whale-growth': status },
