@@ -519,7 +519,35 @@ window.__ModuleLoader__.load({
     /** @typedef {StepLocation & EventPosition} Postmark */
     /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, postmark?: Postmark, seq?: number, claim?: number, returned?: number, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
     /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', lastStatus?: 'queued' | 'claimed' | 'accepted', returned?: number, admissionTime?: number, observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, actions?: string }} Letter */
-    /** @typedef {{ letters: Letter[], reconciling: boolean, partial: boolean }} Mailbox */
+    /** @typedef {'collect' | 'deliver' | 'return'} CourierMotion */
+    /** @typedef {{ kind: CourierMotion, seq: number, step?: string, ids: string[] }} MotionCue */
+    /** @typedef {MotionCue & { beat: number }} CourierAction */
+    /** @typedef {{ letters: Letter[], reconciling: boolean, partial: boolean, action?: CourierAction }} Mailbox */
+
+    const courierDuration = { collect: 1600, deliver: 1200, return: 1000 };
+
+    /** @param {Letter[]} letters @param {ReadonlyMap<string, InboxRecord>} known @param {number} through */
+    function newestMotion(letters, known, through) {
+      /** @type {MotionCue[]} */
+      const cues = [];
+      for (const letter of letters) {
+        if (letter.target === undefined) continue;
+        const postmark = letter.postmark;
+        const claim = known.get(letter.id)?.claim;
+        if (postmark !== undefined && postmark.seq > through) {
+          cues.push({ kind: 'deliver', seq: postmark.seq, step: stepKey(postmark), ids: [letter.id] });
+        } else if (letter.status === 'claimed' && claim !== undefined && claim > through) {
+          cues.push({ kind: 'collect', seq: claim, ids: [letter.id] });
+        } else if (letter.status === 'queued' && letter.returned !== undefined && letter.returned > through) {
+          cues.push({ kind: 'return', seq: letter.returned, ids: [letter.id] });
+        }
+      }
+      const latest = cues.reduce((first, cue) => cue.seq > first.seq ? cue : first, cues[0]);
+      if (latest === undefined) return undefined;
+      const ids = cues.filter(cue => cue.kind === latest.kind
+        && (latest.step === undefined ? cue.seq === latest.seq : cue.step === latest.step)).flatMap(cue => cue.ids);
+      return { ...latest, ids };
+    }
 
     function createLetterHistory() {
       return {
@@ -683,6 +711,45 @@ window.__ModuleLoader__.load({
       let cancellationRead;
       let scheduled = false;
       let disposed = false;
+      let motionThrough = -1;
+      let beat = 0;
+      /** @type {CourierAction | undefined} */
+      let action;
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
+      let motionTimer;
+
+      function clearMotion() {
+        clearTimeout(motionTimer);
+        motionTimer = undefined;
+        action = undefined;
+      }
+
+      /** @param {Letter[]} letters @param {boolean} current */
+      function updateMotion(letters, current) {
+        if (!current) {
+          clearMotion();
+          motionThrough = fold.journalSeq;
+          return;
+        }
+        const cue = newestMotion(letters, known, motionThrough);
+        if (cue !== undefined) {
+          motionThrough = cue.seq;
+          // One delivery can arrive in several frames for the same turn and step.
+          if (cue.kind === 'deliver' && action?.kind === cue.kind && action.step === cue.step) {
+            action = { ...action, ids: [...action.ids, ...cue.ids] };
+            return;
+          }
+          clearMotion();
+          action = { ...cue, beat: ++beat };
+          motionTimer = setTimeout(() => {
+            clearMotion();
+            schedule();
+          }, courierDuration[cue.kind]);
+        } else if (action?.kind === 'collect' || action?.kind === 'return') {
+          const expected = action.kind === 'collect' ? 'claimed' : 'queued';
+          if (!letters.some(letter => letter.status === expected && action?.ids.includes(letter.id))) clearMotion();
+        }
+      }
 
       /** @param {number} seq */
       async function checkCancellationCut(seq) {
@@ -808,9 +875,10 @@ window.__ModuleLoader__.load({
             status: awaitingInbox ? 'accepted' : 'unknown', lastStatus: awaitingInbox ? undefined : 'accepted',
           });
         }
+        updateMotion(next, current);
         const updated = {
           letters: next, reconciling: !current || (projectionSeq !== undefined && !synchronized),
-          partial: eventSource.getSnapshot().hasMore,
+          partial: eventSource.getSnapshot().hasMore, action,
         };
         if (JSON.stringify(updated) === JSON.stringify(mailbox)) return;
         mailbox = updated;
@@ -852,6 +920,10 @@ window.__ModuleLoader__.load({
           if (change.kind === 'replace' || change.kind === 'prepend') {
             if (change.kind === 'replace') historyGeneration = connection.generation.getSnapshot()?.id;
             rebuild();
+            if (change.kind === 'replace') {
+              clearMotion();
+              motionThrough = fold.journalSeq;
+            }
             schedule();
           } else if (change.kind === 'append') {
             for (const entry of change.entries) if (entry.type === 'event') {
@@ -864,6 +936,7 @@ window.__ModuleLoader__.load({
           }
         })];
       rebuild();
+      motionThrough = fold.journalSeq;
       publish();
       return {
         getSnapshot: () => mailbox,
@@ -875,6 +948,7 @@ window.__ModuleLoader__.load({
         dispose() {
           disposed = true;
           cancellationRead?.abort();
+          clearMotion();
           for (const unsubscribe of subscriptions) unsubscribe();
           listeners.clear();
         },
@@ -912,19 +986,21 @@ window.__ModuleLoader__.load({
     }
 
     /** @param {Letter} letter @param {number} now */
-    function renderLetter(letter, now) {
+    function renderLetter(letter, now, expanded = false) {
       const { id, target, text, status, lastStatus, returned, admissionTime, postmark, responseConfirmed, observedAt, waitMs, requestId, actions } = letter;
       const active = status === 'queued' || status === 'claimed';
       const wait = waitMs !== undefined ? `入队至写入 ${waitMs} ms`
         : active && observedAt !== undefined ? `距本页首次观察约 ${Math.floor(Math.max(0, now - observedAt) / 1000)} 秒` : '等待时间未知';
       const destination = target === undefined ? undefined : target === 'next-step' ? '本轮下一步' : '下一轮';
-      return createElement('li', {
-        key: `letter:${id}`, 'data-whale-letter': id, 'data-whale-request': requestId,
+      return createElement(expanded ? 'article' : 'li', {
+        key: `letter:${id}`, 'data-whale-letter': expanded ? undefined : id,
+        'data-whale-open-letter': expanded ? id : undefined, 'data-whale-request': requestId,
         'data-whale-target': target, 'data-whale-status': status, 'data-whale-wait-ms': waitMs,
         'data-whale-returned': returned === undefined ? undefined : true,
         style: { paddingBlock: '0.25rem' },
       }, createElement('div', {
-        title: text, style: { textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' },
+        title: text, style: expanded ? { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }
+          : { textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' },
       }, text), createElement('div', null,
         destination === undefined ? null : `${destination} · `,
         postmark === undefined ? letterStatus[status]
@@ -938,18 +1014,23 @@ window.__ModuleLoader__.load({
       actions === undefined ? null : createElement('div', null, actions));
     }
 
-    /** @param {Mailbox} props */
-    function LetterList({ letters, reconciling, partial }) {
+    /** @param {Mailbox & { selected?: Letter, closeLetter: () => void, detailId: string }} props */
+    function LetterList({ letters, reconciling, partial, selected, closeLetter, detailId }) {
       const [open, setOpen] = useState(() => false);
       const [now, setNow] = useState(() => performance.now());
-      const ticking = open && letters.some(({ status }) => status === 'queued' || status === 'claimed');
+      const ticking = selected?.status === 'queued' || selected?.status === 'claimed'
+        || (open && letters.some(({ status }) => status === 'queued' || status === 'claimed'));
       useEffect(() => {
         if (!ticking) return;
         setNow(performance.now());
         const timer = setInterval(() => setNow(performance.now()), 1000);
         return () => clearInterval(timer);
       }, [ticking]);
-      return createElement('details', {
+      return createElement('div', null, selected === undefined ? null : createElement('section', {
+        id: detailId, className: 'whale-express-open-letter', 'aria-label': '瓶中信件',
+      }, createElement('button', {
+        type: 'button', className: 'whale-express-close-letter', 'aria-label': '关闭瓶中信件', onClick: closeLetter,
+      }, '×'), renderLetter(selected, now, true)), createElement('details', {
         'data-whale-letters': true, 'data-whale-reconciling': reconciling ? true : undefined, open,
       }, createElement('summary', {
         onClick(/** @type {{ preventDefault(): void }} */ event) {
@@ -967,7 +1048,7 @@ window.__ModuleLoader__.load({
             key: `batch:${key}`, 'data-whale-batch': key, style: { paddingBlock: '0.25rem' },
           }, createElement('strong', null, `同批回执 · ${stepLabel(first.postmark)} · ${group.length} 封`),
           createElement('ol', { style: { paddingInlineStart: '1.2rem' } }, ...group.map(letter => renderLetter(letter, now))));
-        })));
+        }))));
     }
 
     // The DSH theme presenter sets color-scheme on the document. Keep colors
@@ -988,6 +1069,79 @@ window.__ModuleLoader__.load({
         font-size: 0.75rem;
         font-variant-numeric: tabular-nums;
       }
+      [data-whale-ocean] {
+        flex: 0 1 min(11.5rem, 44%);
+        min-width: min(5rem, 34%);
+        border-radius: 0.65rem;
+        background:
+          radial-gradient(ellipse at 26% 0%, light-dark(#fff9e8, #3666b5), transparent 68%),
+          linear-gradient(155deg, light-dark(#e7f4e7, #132851), light-dark(#acd8cf, #10152f));
+      }
+      [data-whale-ocean]:not(:has([data-whale-bottle])) { flex-basis: min(7.5rem, 36%); }
+      .whale-express-bottles {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.15rem;
+        padding: 0 0.25rem 0.25rem;
+        max-height: 5.5rem;
+        overflow: auto;
+      }
+      [data-whale-bottle] {
+        display: grid;
+        place-items: center;
+        width: 1.65rem;
+        min-height: 1.65rem;
+        padding: 0;
+        color: light-dark(#1b4d57, #b8f7ff);
+        border: 1px solid transparent;
+        border-radius: 0.4rem;
+        background: transparent;
+        cursor: pointer;
+      }
+      [data-whale-bottle]:is(:hover, [aria-expanded="true"]) {
+        border-color: currentColor;
+        background: light-dark(#fff8e4aa, #102446aa);
+      }
+      [data-whale-bottle]:focus-visible { outline: 2px solid currentColor; outline-offset: -1px; }
+      .whale-express-bottle {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 0.9rem;
+        height: 0.58rem;
+        border: 1px solid currentColor;
+        border-radius: 0.22rem 0.29rem 0.29rem 0.22rem;
+        background: light-dark(#96d8d4, #39749d);
+        animation: whale-express-drift 2.6s ease-in-out infinite;
+      }
+      .whale-express-bottle::before {
+        content: '';
+        position: absolute;
+        inset-inline-start: -0.28rem;
+        width: 0.25rem;
+        height: 0.28rem;
+        border: 1px solid currentColor;
+        border-radius: 0.12rem;
+        background: light-dark(#bc8255, #e6af69);
+      }
+      .whale-express-bottle::after {
+        content: '';
+        width: 0.43rem;
+        height: 0.29rem;
+        border-radius: 0.07rem;
+        background: light-dark(#fff5db, #ffe49a);
+      }
+      @keyframes whale-express-drift {
+        0%, 100% { transform: translateY(1px) rotate(10deg); }
+        50% { transform: translateY(-1px) rotate(-7deg); }
+      }
+      .whale-express-open-letter {
+        margin-block: 0.3rem;
+        padding: 0.25rem 0.55rem;
+        border-radius: 0.45rem;
+        background: color-mix(in srgb, currentColor 7%, transparent);
+      }
+      .whale-express-close-letter { float: inline-end; margin-inline-start: 0.4rem; }
       .whale-express-art {
         --whale-back-light: light-dark(#80adbf, #79b6f0);
         --whale-back: light-dark(#467ea3, #385eb5);
@@ -1001,14 +1155,10 @@ window.__ModuleLoader__.load({
         --whale-coral: light-dark(#c8868e, #b695f9);
         --whale-bubble: light-dark(#3d807e, #8bf2f8);
         --whale-grain: light-dark(#4d53655c, transparent);
-        flex: 0 0 auto;
-        width: min(7.5rem, 36%);
+        display: block;
+        width: 100%;
         height: auto;
-        border-radius: 0.65rem;
         pointer-events: none;
-        background:
-          radial-gradient(ellipse at 26% 0%, light-dark(#fff9e8, #3666b5), transparent 68%),
-          linear-gradient(155deg, light-dark(#e7f4e7, #132851), light-dark(#acd8cf, #10152f));
       }
       .whale-express-art .bubble {
         filter: drop-shadow(0 0 2px light-dark(transparent, #84eeff));
@@ -1028,12 +1178,96 @@ window.__ModuleLoader__.load({
       }
       .whale-express-art .letter {
         filter: drop-shadow(0 0 3px light-dark(transparent, #ffc658bb));
+        transform-origin: 88px 32px;
+        transform: rotate(12deg);
       }
-      [data-whale-express="submitting"] .courier {
+      .whale-express-art .mouth { transform-origin: 86px 32px; }
+      [data-whale-ocean]:has([data-whale-bottle]):not([data-whale-action]) .letter { opacity: 0; }
+      [data-whale-express="submitting"] :where([data-whale-ocean]:not([data-whale-action])) .courier {
         animation: whale-express-submit 500ms ease-out both;
       }
-      [data-whale-express="accepted"] .courier {
+      [data-whale-express="accepted"] :where([data-whale-ocean]:not([data-whale-action])) .courier {
         animation: whale-express-accept 1150ms ease-in-out both;
+      }
+      [data-whale-bottle-motion="deliver"] { color: light-dark(#815024, #ffe4a2); }
+      [data-whale-bottle-motion="deliver"] .whale-express-bottle {
+        background: light-dark(#ffe29d, #754d31);
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        [data-whale-action="collect"] { --courier-duration: ${courierDuration.collect}ms; }
+        [data-whale-action="deliver"] { --courier-duration: ${courierDuration.deliver}ms; }
+        [data-whale-action="return"] { --courier-duration: ${courierDuration.return}ms; }
+        [data-whale-action-beat="0"] { --courier-motion: whale-express-motion-even; }
+        [data-whale-action-beat="1"] { --courier-motion: whale-express-motion-odd; }
+        [data-whale-action] :is(.courier, .tail, .fin, .mouth, .letter),
+        [data-whale-bottle-motion] .whale-express-bottle {
+          --motion-start: none;
+          --motion-mid: none;
+          --motion-end: none;
+          --motion-opacity-start: 1;
+          --motion-opacity-end: 1;
+          animation: var(--courier-motion) var(--courier-duration) ease-in-out both;
+        }
+        [data-whale-action="collect"] .courier {
+          --motion-mid: translate(5px, 7px) rotate(8deg);
+          --motion-end: translate(3px, -2px);
+        }
+        [data-whale-action="deliver"] .courier {
+          --motion-mid: translate(7px, -7px) rotate(-12deg);
+        }
+        [data-whale-action="return"] .courier {
+          --motion-mid: translate(2px, 5px) rotate(7deg);
+        }
+        [data-whale-action="collect"] .tail { --motion-mid: rotate(-19deg); }
+        [data-whale-action="deliver"] .tail { --motion-mid: rotate(24deg); }
+        [data-whale-action="return"] .tail { --motion-mid: rotate(-13deg); }
+        [data-whale-action="collect"] .fin { --motion-mid: rotate(17deg); }
+        [data-whale-action="deliver"] .fin { --motion-mid: rotate(-27deg); }
+        [data-whale-action="return"] .fin { --motion-mid: rotate(10deg); }
+        [data-whale-action="collect"] .mouth { --motion-mid: scaleY(1.8); }
+        [data-whale-action="deliver"] .mouth { --motion-mid: scaleY(2.1); }
+        [data-whale-action="return"] .mouth { --motion-mid: scaleY(1.4); }
+        [data-whale-action="collect"] .letter {
+          --motion-start: translate(3px, 14px) rotate(22deg) scale(.64);
+          --motion-mid: translate(0, 4px) rotate(16deg);
+          --motion-end: rotate(12deg);
+          --motion-opacity-start: 0;
+        }
+        [data-whale-action="deliver"] .letter {
+          --motion-start: rotate(12deg);
+          --motion-mid: translate(7px, -7px) rotate(-9deg);
+          --motion-end: translate(13px, -12px) rotate(-22deg) scale(.72);
+          --motion-opacity-end: 0;
+        }
+        [data-whale-action="return"] .letter {
+          --motion-start: rotate(12deg);
+          --motion-mid: translate(1px, 6px) rotate(16deg) scale(.85);
+          --motion-end: translate(3px, 13px) rotate(22deg) scale(.64);
+          --motion-opacity-end: 0;
+        }
+        [data-whale-bottle-motion="collect"] .whale-express-bottle {
+          --motion-mid: translateY(-4px) rotate(-18deg);
+        }
+        [data-whale-bottle-motion="deliver"] .whale-express-bottle {
+          --motion-mid: translateY(-5px) rotate(-9deg) scale(1.14);
+          --motion-end: translateY(-6px) scale(.88);
+          --motion-opacity-end: 0;
+        }
+        [data-whale-bottle-motion="return"] .whale-express-bottle {
+          --motion-start: translateY(-5px) rotate(-13deg);
+          --motion-mid: translateY(2px) rotate(18deg);
+        }
+      }
+      /* Alternate the animation names so a second action can restart on the same whale. */
+      @keyframes whale-express-motion-even {
+        from { transform: var(--motion-start, none); opacity: var(--motion-opacity-start, 1); }
+        48% { transform: var(--motion-mid, none); opacity: 1; }
+        to { transform: var(--motion-end, none); opacity: var(--motion-opacity-end, 1); }
+      }
+      @keyframes whale-express-motion-odd {
+        from { transform: var(--motion-start, none); opacity: var(--motion-opacity-start, 1); }
+        48% { transform: var(--motion-mid, none); opacity: 1; }
+        to { transform: var(--motion-end, none); opacity: var(--motion-opacity-end, 1); }
       }
       @keyframes whale-express-patrol {
         0%, 100% { transform: translate(-3px, 1px) rotate(-2deg); }
@@ -1058,6 +1292,7 @@ window.__ModuleLoader__.load({
         100% { transform: translate(0, 0); }
       }
       @media (prefers-reduced-motion: reduce) {
+        .whale-express-bottle,
         .whale-express-art .courier,
         .whale-express-art .tail,
         .whale-express-art .fin { animation: none; }
@@ -1120,12 +1355,12 @@ window.__ModuleLoader__.load({
         <ellipse cx="76" cy="29" rx="3.6" ry="1.7" fill="#f1a6a6" stroke="none"/>
         <path class="fin" fill="url(#${id}-back)"
           d="M61 31 Q67 34 64 38 Q61 42 54 42 Q53 38 57 34"/>
-        <g class="letter" transform="rotate(12 88 32)" stroke="#935c2d" stroke-width=".9">
+        <g class="letter" stroke="#935c2d" stroke-width=".9">
           <rect x="87" y="30" width="17" height="12" rx="1.6" fill="#ffd15e"/>
           <path d="M88 31 L95.5 37 L103 31" fill="#ffe69a"/>
           <circle cx="95.5" cy="37" r="1.45" fill="#cc6250" stroke="none"/>
         </g>
-        <path d="M83 31 Q86 34 89 31" fill="none" stroke="#253354" stroke-linecap="round"/>
+        <path class="mouth" d="M83 31 Q86 34 89 31" fill="none" stroke="#253354" stroke-linecap="round"/>
       </g>
       <rect width="120" height="58" fill="var(--whale-grain)" filter="url(#${id}-paper)"/>
       `;
@@ -1146,6 +1381,27 @@ window.__ModuleLoader__.load({
       });
     }
 
+    /** @param {{ letters: Letter[], action?: CourierAction, selectedId?: string, detailId: string, selectLetter: (id: string) => void }} props */
+    function CourierScene({ letters, action, selectedId, detailId, selectLetter }) {
+      const movingStatus = action === undefined ? undefined : { collect: 'claimed', deliver: 'delivered', return: 'queued' }[action.kind];
+      const actors = new Set(action?.ids);
+      const bottles = letters.filter(({ id, status, target, lastStatus }) => status === 'queued' || status === 'claimed'
+        || (status === 'unknown' && target !== undefined && lastStatus !== 'accepted')
+        || (status === 'delivered' && action?.kind === 'deliver' && actors.has(id)));
+      return createElement('div', {
+        'data-whale-ocean': true, 'data-whale-action': action?.kind, 'data-whale-action-step': action?.step,
+        'data-whale-action-beat': action === undefined ? undefined : action.beat % 2,
+      }, createElement(Courier, {}),
+        bottles.length === 0 ? null : createElement('div', { className: 'whale-express-bottles' },
+          ...bottles.map(({ id, status, target, text }, index) => createElement('button', {
+            key: id, type: 'button', 'data-whale-bottle': id, 'data-whale-status': status, 'data-whale-target': target,
+            'data-whale-bottle-motion': status === movingStatus && actors.has(id) ? action?.kind : undefined,
+            'aria-label': `${target === 'next-step' ? '本轮插话' : '下一轮'}漂流瓶 ${index + 1} · ${letterStatus[status]} · ${text.slice(0, 40)}`,
+            'aria-expanded': selectedId === id, 'aria-controls': selectedId === id ? detailId : undefined,
+            onClick: () => selectLetter(id),
+          }, createElement('span', { className: 'whale-express-bottle', 'aria-hidden': 'true' })))));
+    }
+
     /** @param {{ since: number }} props */
     function WaitingDuration({ since }) {
       const elapsed = () => Math.floor((performance.now() - since) / 1000);
@@ -1163,6 +1419,11 @@ window.__ModuleLoader__.load({
       const receipt = useSyncExternalStore(source.subscribe, source.getSnapshot);
       const letterSource = letters ?? unavailable;
       const mailbox = useSyncExternalStore(letterSource.subscribe, letterSource.getSnapshot);
+      const detailId = useId();
+      const [selection, setSelection] = useState(() => /** @type {{ source: typeof letterSource, id: string } | null} */ (null));
+      const selected = selection?.source === letterSource
+        ? mailbox?.letters.find(({ id }) => id === selection.id) : undefined;
+      const closeLetter = () => setSelection(null);
       const showLetters = mailbox !== null && (mailbox.letters.length > 0 || mailbox.partial);
       const label = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt);
       const waitingSince = receipt?.stage === 'accepted' ? receipt.waitingSince : undefined;
@@ -1173,13 +1434,16 @@ window.__ModuleLoader__.load({
           background: 'color-mix(in srgb, currentColor 6%, transparent)',
         },
       }, createElement('div', { className: 'whale-express-receipt-row' },
-        receipts === undefined ? null : createElement(Courier, {}),
+        receipts === undefined ? null : createElement(CourierScene, {
+          letters: mailbox?.letters ?? [], action: mailbox?.action, selectedId: selected?.id, detailId,
+          selectLetter: id => setSelection(id === selected?.id ? null : { source: letterSource, id }),
+        }),
         createElement('div', null,
           createElement('div', { role: 'status', 'aria-atomic': 'true' }, label),
           waitingSince === undefined ? null : createElement(WaitingDuration, { key: waitingSince, since: waitingSince }),
         )),
       receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
-      showLetters ? createElement(LetterList, mailbox) : null);
+      showLetters ? createElement(LetterList, { ...mailbox, selected, closeLetter, detailId }) : null);
     }
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
