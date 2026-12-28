@@ -31,6 +31,10 @@ dsh --profile web --patch $whalePatch
 
 点击小鲸会触发随空闲、等待和投递变化的动作。任务运行期间也可以戳气泡。互动只在当前页面播放，实际送达和错误会立即接管动作。开启减少动态效果时，互动以文字反馈。两个按钮均可用 Tab 定位，再按 Enter 或空格操作。
 
+点击海面左下角的贝壳即可拾取，每天可拾取一枚，获得 1 点成长值。点开「成长与换装」可查看成长值、送达数、贝壳和成就。首次送达与首次送达本轮后续步骤各有 1 点成就奖励。每天前两封实际写入执行步骤的信各有 1 点送达奖励。重试或重新打开同一封信时，成长记录沿用 DSH 的投递标识。
+
+成长值达到 2 点解锁贝壳徽章，达到 4 点解锁海星发夹。装饰可以随时摘下或更换，无需消耗成长值。成长和穿戴保存在浏览器 IndexedDB，同一浏览器配置和同一 DSH 站点地址下的会话共享。重启后使用相同的协议、主机名和端口即可恢复。清除站点数据会移除拾贝和穿戴记录。此后打开原有会话，DSH 仍可核实的送达记录会重新计入成长。
+
 ## 卸载与重装
 
 停止用上述命令启动的 DSH Web 进程，再用同一配置运行 `dsh --profile web`。原生输入和历史仍由 DSH 管理。重装时重新加上同一个 `--patch $whalePatch` 参数。由配置管理器加载包时，对应的包级补丁为 `cordis.patch.yml`。
@@ -45,4 +49,4 @@ npm pack --dry-run
 
 工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #6 双主题与受理动作](docs/acceptance-issue-6.md)
 
-[Issue #20 气泡与小鲸鱼互动](docs/acceptance-issue-20.md)
+[Issue #20 气泡与小鲸鱼互动](docs/acceptance-issue-20.md) · [Issue #22 贝壳、成就与个性化装饰](docs/acceptance-issue-22.md)

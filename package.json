@@ -34,7 +34,8 @@
     "docs/acceptance-issue-4.md",
     "docs/acceptance-issue-5.md",
     "docs/acceptance-issue-6.md",
-    "docs/acceptance-issue-20.md"
+    "docs/acceptance-issue-20.md",
+    "docs/acceptance-issue-22.md"
   ],
   "scripts": {
     "typecheck": "tsc --project tsconfig.json"

@@ -814,18 +814,17 @@ window.__ModuleLoader__.load({
       .whale-express-growth-button { margin-inline-end: 0.4rem; }
       .whale-express-wardrobe {
         position: fixed;
-        inset: 0;
-        margin: auto;
+        inset: 8dvh 0 auto;
+        margin: 0 auto;
         padding: 1rem;
         width: min(22rem, calc(100% - 2rem));
-        max-height: calc(100dvh - 2rem);
+        max-height: 68dvh;
         overflow: auto;
         border: 1px solid light-dark(#7ba9a2, #547fab);
         border-radius: 0.75rem;
         color: light-dark(#203d46, #d7f8ff);
         background: light-dark(#f1f8f2, #142749);
       }
-      .whale-express-wardrobe::backdrop { background: #0a172b78; }
       .whale-express-wardrobe header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
       .whale-express-wardrobe p { margin: 0.55rem 0; }
       .whale-express-wardrobe ul { list-style: none; margin: 0.35rem 0; padding: 0; }
@@ -1199,7 +1198,7 @@ window.__ModuleLoader__.load({
 
     /** @param {{ snapshot: GrowthSnapshot, growth: ReturnType<typeof createGrowthStore> }} props */
     function Wardrobe({ snapshot: { status, progress }, growth }) {
-      const dialog = useRef(/** @type {HTMLDialogElement | null} */ (null));
+      const panelId = useId();
       const ready = status === 'ready';
       const { points, deliveries, shells, firstFollowUp, equipped, shellAvailable } = progress;
 
@@ -1213,19 +1212,21 @@ window.__ModuleLoader__.load({
             type: 'button', disabled: !ready || !unlocked, 'aria-pressed': selected,
             onClick: () => { void growth.equip(decoration); },
           }, decorationNames[decoration]),
-          selected ? '已佩戴' : unlocked ? '已解锁' : `${unlockAt} 成长值解锁`);
+          selected ? '当前使用' : unlocked ? '已解锁' : `${unlockAt} 成长值解锁`);
       }
 
       return createElement('div', { 'data-whale-growth': status },
         createElement('button', {
           type: 'button', className: 'whale-express-growth-button', 'aria-haspopup': 'dialog',
-          onClick: () => dialog.current?.showModal(),
+          popoverTarget: panelId,
         }, '成长与换装'),
         createElement('span', { role: 'status', 'aria-atomic': 'true', 'data-whale-points': ready ? points : undefined },
           ready ? `成长值 ${points}` : null),
-        createElement('dialog', { ref: dialog, className: 'whale-express-wardrobe', 'aria-label': '成长与换装' },
+        createElement('section', {
+          id: panelId, popover: 'auto', className: 'whale-express-wardrobe', role: 'dialog', 'aria-label': '成长与换装',
+        },
           createElement('header', null, createElement('strong', null, '成长与换装'),
-            createElement('button', { type: 'button', onClick: () => dialog.current?.close() }, '关闭成长与换装')),
+            createElement('button', { type: 'button', popoverTarget: panelId, popoverTargetAction: 'hide' }, '关闭成长与换装')),
           ready ? createElement('div', null,
             createElement('p', null, `成长值 ${points} · `,
               createElement('span', { 'data-whale-deliveries': deliveries }, `已送达 ${deliveries} 封`), ' · ',
