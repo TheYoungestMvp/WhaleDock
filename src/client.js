@@ -118,6 +118,14 @@ window.__ModuleLoader__.load({
       return timing;
     }
 
+    /** @param {SessionEvent} event */
+    function writtenUserMessage(event) {
+      const { type, surfaceOp, data } = event;
+      if (type === 'user/message' && surfaceOp === 'append' && data.source?.kind === 'user') {
+        return { id: data.id, requestId: data.source.rpcId };
+      }
+    }
+
     /** @param {ClientContext} ctx @param {import('./dsh-contract').SessionAddress} address
      * @param {() => void} changed @param {() => boolean} hasPendingDeliveries */
     function followRequest(ctx, address, changed, hasPendingDeliveries) {
@@ -180,6 +188,7 @@ window.__ModuleLoader__.load({
       /** @param {SessionEvent} event @param {boolean} replay @param {boolean} [canReadAdmission] */
       function durable(event, replay, canReadAdmission = true) {
         const { type, seq, time, data } = event;
+        const written = writtenUserMessage(event);
         if (type === 'agent/inbox/spliced' && canReadAdmission && Number.isSafeInteger(time)) {
           for (const message of data.inserted ?? []) {
             const { source } = message;
@@ -190,10 +199,10 @@ window.__ModuleLoader__.load({
           openStep = findStep(data.turn, data.step)
             ?? { turn: data.turn, step: data.step, attempts: [], closed: false };
           steps.set(`${data.turn}:${data.step}`, openStep);
-        } else if (type === 'user/message' && event.surfaceOp === 'append' && openStep !== undefined) {
-          const source = data.source;
-          if (source?.kind === 'user' && source.rpcId !== undefined && !admitted.has(source.rpcId)) {
-            admitted.set(source.rpcId, { step: openStep, seq });
+        } else if (written !== undefined && openStep !== undefined) {
+          const { requestId } = written;
+          if (requestId !== undefined && !admitted.has(requestId)) {
+            admitted.set(requestId, { step: openStep, seq });
           }
         } else if (type === 'step/end' || type === 'turn/end') {
           const step = type === 'step/end' ? findStep(data.turn, data.step) : openStep;
@@ -545,6 +554,216 @@ window.__ModuleLoader__.load({
           : createElement('p', null, timing?.closed ? '该步未取得模型调用记录。' : '等待可关联的模型调用记录。'));
     }
 
+    const decorationPoints = { none: 0, shell: 2, star: 4 };
+    /** @typedef {keyof typeof decorationPoints} Decoration */
+    /** @typedef {{ id: string, time: number, followUp: boolean }} GrowthDelivery */
+    /** @typedef {{ points: number, deliveries: number, shells: number, firstFollowUp: boolean, equipped: Decoration }} SavedGrowth */
+    /** @typedef {{ deliveries: number, shellPicked: boolean }} GrowthDay */
+    /** @typedef {SavedGrowth & { shellAvailable: boolean }} GrowthProgress */
+    /** @typedef {{ status: 'loading' | 'ready' | 'error', progress: GrowthProgress }} GrowthSnapshot */
+    /** @typedef {{ kind: 'delivery', deliveries: readonly GrowthDelivery[] } | { kind: 'shell' } | { kind: 'equip', decoration: Decoration }} GrowthChange */
+
+    /** @type {SavedGrowth} */
+    const emptyGrowth = { points: 0, deliveries: 0, shells: 0, firstFollowUp: false, equipped: 'none' };
+
+    /** @template T @param {IDBRequest<T>} request @returns {Promise<T>} */
+    function readGrowthRequest(request) {
+      return new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    }
+
+    /** @param {number} time */
+    const growthDay = time => new Date(time).toLocaleDateString('sv-SE');
+
+    /** @param {IDBTransaction} tx @param {string} today @param {GrowthChange} [change] */
+    async function updateGrowth(tx, today, change) {
+      const progress = tx.objectStore('progress');
+      const ledger = tx.objectStore('deliveries');
+      const [saved, savedDay] = await Promise.all([
+        /** @type {Promise<SavedGrowth | undefined>} */ (readGrowthRequest(progress.get('whale'))),
+        /** @type {Promise<GrowthDay | undefined>} */ (readGrowthRequest(progress.get(today))),
+      ]);
+      const state = { ...(saved ?? emptyGrowth) };
+      const todayState = savedDay ?? { deliveries: 0, shellPicked: false };
+      const days = new Map([[today, todayState]]);
+      let changed = false;
+
+      if (change?.kind === 'delivery') {
+        for (const { id, time, followUp } of change.deliveries) {
+          if (await readGrowthRequest(ledger.getKey(id)) !== undefined) continue;
+          // The reward and its unique host identity commit together across windows.
+          ledger.add(true, id);
+          changed = true;
+          const date = growthDay(time);
+          let day = days.get(date);
+          if (day === undefined) {
+            day = /** @type {GrowthDay | undefined} */ (await readGrowthRequest(progress.get(date)))
+              ?? { deliveries: 0, shellPicked: false };
+            days.set(date, day);
+          }
+          if (day.deliveries < 2) {
+            day.deliveries += 1;
+            state.points += 1;
+            progress.put(day, date);
+          }
+          if (state.deliveries === 0) state.points += 1;
+          state.deliveries += 1;
+          if (followUp && !state.firstFollowUp) {
+            state.firstFollowUp = true;
+            state.points += 1;
+          }
+        }
+      } else if (change?.kind === 'shell' && !todayState.shellPicked) {
+        todayState.shellPicked = true;
+        progress.put(todayState, today);
+        state.shells += 1;
+        state.points += 1;
+        changed = true;
+      } else if (change?.kind === 'equip' && state.equipped !== change.decoration
+        && state.points >= decorationPoints[change.decoration]) {
+        state.equipped = change.decoration;
+        changed = true;
+      }
+
+      if (changed) progress.put(state, 'whale');
+      return { progress: { ...state, shellAvailable: !todayState.shellPicked }, changed };
+    }
+
+    function createGrowthStore() {
+      const databaseName = 'whale-express-growth';
+      const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(databaseName);
+      /** @type {Set<() => void>} */
+      const listeners = new Set();
+      /** @type {GrowthSnapshot} */
+      let snapshot = { status: 'loading', progress: { ...emptyGrowth, shellAvailable: false } };
+      let pending = Promise.resolve();
+      let disposed = false;
+      let dayTimer = 0;
+
+      /** @param {GrowthSnapshot} next */
+      function publish(next) {
+        if (disposed) return;
+        snapshot = next;
+        for (const listener of listeners) listener();
+      }
+
+      /** @param {GrowthChange} [change] */
+      function schedule(change) {
+        pending = pending.then(async () => {
+          if (disposed) return;
+          /** @type {IDBDatabase | undefined} */
+          let db;
+          try {
+            const request = indexedDB.open(databaseName, 1);
+            request.onupgradeneeded = () => {
+              request.result.createObjectStore('progress');
+              request.result.createObjectStore('deliveries');
+            };
+            db = await readGrowthRequest(request);
+            if (disposed) return;
+
+            const tx = db.transaction(['progress', 'deliveries'], change === undefined ? 'readonly' : 'readwrite');
+            const complete = new Promise((resolve, reject) => {
+              tx.oncomplete = () => resolve(undefined);
+              tx.onabort = () => reject(tx.error);
+            });
+            const update = updateGrowth(tx, growthDay(Date.now()), change).catch(error => {
+              try { tx.abort(); } catch { /* IndexedDB already aborted the transaction. */ }
+              throw error;
+            });
+            const [{ progress, changed }] = await Promise.all([update, complete]);
+            publish({ status: 'ready', progress });
+            if (changed && !disposed) channel?.postMessage(null);
+          } catch {
+            publish({ status: 'error', progress: snapshot.progress });
+          } finally {
+            db?.close();
+          }
+        });
+        return pending;
+      }
+
+      function refresh() {
+        const now = new Date();
+        const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+        window.clearTimeout(dayTimer);
+        dayTimer = window.setTimeout(refresh, tomorrow.getTime() - now.getTime());
+        void schedule();
+      }
+
+      if (channel !== undefined) channel.onmessage = refresh;
+      window.addEventListener('focus', refresh);
+      refresh();
+      return {
+        getSnapshot: () => snapshot,
+        /** @param {() => void} listener */
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+        /** @param {readonly GrowthDelivery[]} deliveries */
+        recordDeliveries(deliveries) {
+          return deliveries.length === 0 ? Promise.resolve() : schedule({ kind: 'delivery', deliveries });
+        },
+        pickShell: () => schedule({ kind: 'shell' }),
+        /** @param {Decoration} decoration */
+        equip: decoration => schedule({ kind: 'equip', decoration }),
+        dispose() {
+          disposed = true;
+          window.clearTimeout(dayTimer);
+          window.removeEventListener('focus', refresh);
+          channel?.close();
+          listeners.clear();
+        },
+      };
+    }
+
+    /** @param {import('./dsh-contract').SessionBinding['eventSource']} events
+     * @param {ReturnType<typeof createGrowthStore>} growth */
+    function observeGrowth(events, growth) {
+      /** @type {number | undefined} */
+      let openStep;
+
+      /** @param {ReturnType<typeof events.getSnapshot>['entries']} entries */
+      function recordWrites(entries) {
+        /** @type {GrowthDelivery[]} */
+        const writes = [];
+        for (const { type: entryType, event } of entries) {
+          if (entryType !== 'event') continue;
+          const { type, data, time } = event;
+          if (type === 'session/end-seed' && data.inherited === true) {
+            // A fork copies the parent's journal through this boundary.
+            writes.length = 0;
+            openStep = undefined;
+          } else if (type === 'step/start') {
+            openStep = data.turn === undefined ? undefined : data.step;
+          } else if (type === 'step/end' || type === 'turn/start' || type === 'turn/end') {
+            openStep = undefined;
+          } else if (openStep !== undefined && Number.isSafeInteger(time)) {
+            const written = writtenUserMessage(event);
+            if (written?.requestId) writes.push({ id: `request:${written.requestId}`, time, followUp: openStep > 1 });
+            else if (written?.id) writes.push({ id: `message:${written.id}`, time, followUp: openStep > 1 });
+          }
+        }
+        void growth.recordDeliveries(writes);
+      }
+
+      function rebuild() {
+        openStep = undefined;
+        recordWrites(events.getSnapshot().entries);
+      }
+
+      const unsubscribe = events.subscribe(() => {
+        const { change } = events.getSnapshot();
+        if (change.kind === 'replace' || change.kind === 'prepend') rebuild();
+        else if (change.kind === 'append') recordWrites(change.entries);
+      });
+      rebuild();
+      return unsubscribe;
+    }
+
     const unavailable = {
       subscribe: () => () => {},
       getSnapshot: () => unavailableView,
@@ -567,6 +786,36 @@ window.__ModuleLoader__.load({
         font-size: 0.75rem;
         font-variant-numeric: tabular-nums;
       }
+      .whale-express-growth-button,
+      .whale-express-wardrobe button {
+        border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+        border-radius: 0.4rem;
+        padding: 0.15rem 0.45rem;
+        background: color-mix(in srgb, currentColor 7%, transparent);
+        color: inherit;
+        cursor: pointer;
+      }
+      .whale-express-growth-button { margin-inline-end: 0.4rem; }
+      .whale-express-wardrobe {
+        position: fixed;
+        inset: 0;
+        margin: auto;
+        padding: 1rem;
+        width: min(22rem, calc(100% - 2rem));
+        max-height: calc(100dvh - 2rem);
+        overflow: auto;
+        border: 1px solid light-dark(#7ba9a2, #547fab);
+        border-radius: 0.75rem;
+        color: light-dark(#203d46, #d7f8ff);
+        background: light-dark(#f1f8f2, #142749);
+      }
+      .whale-express-wardrobe::backdrop { background: #0a172b78; }
+      .whale-express-wardrobe header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+      .whale-express-wardrobe p { margin: 0.55rem 0; }
+      .whale-express-wardrobe ul { list-style: none; margin: 0.35rem 0; padding: 0; }
+      .whale-express-wardrobe li { display: flex; align-items: center; gap: 0.5rem; margin-block: 0.35rem; }
+      .whale-express-wardrobe button[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
+      .whale-express-wardrobe button:disabled { opacity: 0.65; cursor: default; }
       .whale-express-ocean {
         --whale-back-light: light-dark(#80adbf, #79b6f0);
         --whale-back: light-dark(#467ea3, #385eb5);
@@ -580,13 +829,16 @@ window.__ModuleLoader__.load({
         --whale-coral: light-dark(#c8868e, #b695f9);
         --whale-bubble: light-dark(#3d807e, #8bf2f8);
         --whale-grain: light-dark(#4d53655c, transparent);
+        --whale-shell: light-dark(#f5b78f, #ffd4c2);
+        --whale-star: light-dark(#f9c65d, #ffdd77);
+        --whale-decoration-edge: light-dark(#7b4b42, #9674bf);
         position: relative;
         display: grid;
         align-items: center;
         flex: 0 0 auto;
         width: min(7.5rem, 36%);
         min-width: 4.5rem;
-        min-height: 2rem;
+        min-height: 3rem;
         aspect-ratio: 120 / 58;
         border-radius: 0.65rem;
         background:
@@ -619,11 +871,23 @@ window.__ModuleLoader__.load({
       .whale-express-pop {
         display: grid;
         place-items: center;
-        inset: 7% auto auto 0;
+        inset: 0 auto auto 0;
         width: 1.5rem;
-        height: 58%;
+        height: 50%;
       }
       [data-whale-mode="idle"] .whale-express-pop:not(:focus) { visibility: hidden; }
+      .whale-express-shell {
+        display: grid;
+        place-items: center;
+        inset: auto auto 0 0;
+        width: 1.5rem;
+        color: var(--whale-decoration-edge);
+      }
+      .whale-express-shell[aria-disabled="true"] { opacity: 0.42; }
+      .whale-express-shell svg { width: 1.1rem; height: 1.1rem; }
+      .whale-express-art [data-whale-wearable] { display: none; }
+      .whale-express-art[data-whale-decoration="shell"] [data-whale-wearable="shell"],
+      .whale-express-art[data-whale-decoration="star"] [data-whale-wearable="star"] { display: inline; }
       .whale-express-bubble {
         display: block;
         width: 0.9rem;
@@ -789,6 +1053,14 @@ window.__ModuleLoader__.load({
         <path d="M56 17 Q55 11 60 7 Q68 4 74 10 L75 14 Q77 14 80 15
              Q79 18 73 17 L58 19Z" fill="var(--whale-cap)"/>
         <circle cx="70" cy="12" r="1.9" fill="#ffc658" stroke="none"/>
+        <g data-whale-wearable="shell" stroke="var(--whale-decoration-edge)" stroke-width=".7"
+          transform="translate(60 10) rotate(-12) scale(.70)">
+          <path d="M0 5C-3 5-8 1-7-2Q-6-4-4-3Q-3-6 0-4Q3-6 4-3Q6-4 7-2C8 1 3 5 0 5Z"
+            fill="var(--whale-shell)"/>
+          <path d="M0 4L-4-1M0 4V-3M0 4L4-1" fill="none"/>
+        </g>
+        <path data-whale-wearable="star" fill="var(--whale-star)" stroke="var(--whale-decoration-edge)"
+          d="M63 2l1.9 3.8 4.2.6-3.1 3 .8 4.2-3.8-2-3.8 2 .8-4.2-3.1-3 4.2-.6Z"/>
         <ellipse cx="78.5" cy="24" rx="2.3" ry="2.6" fill="#142440" stroke="none"/>
         <circle cx="79.1" cy="23.3" r=".8" fill="#fff8e6" stroke="none"/>
         <ellipse cx="76" cy="29" rx="3.6" ry="1.7" fill="#f1a6a6" stroke="none"/>
@@ -805,12 +1077,14 @@ window.__ModuleLoader__.load({
       `;
     }
 
-    function Courier() {
+    /** @param {{ decoration: Decoration }} props */
+    function Courier({ decoration }) {
       const id = useId();
       // Preserve the SVG descendants and their animation timelines on receipt updates.
       const [art] = useState(() => ({ __html: drawCourier(id) }));
       return createElement('svg', {
         className: 'whale-express-art',
+        'data-whale-decoration': decoration,
         viewBox: '0 0 120 58',
         width: 120,
         height: 58,
@@ -826,8 +1100,8 @@ window.__ModuleLoader__.load({
     /** @typedef {keyof typeof reactions} Reaction */
     /** @typedef {{ kind: 'submit' | 'notice' | 'accept' | 'deliver', priority: true } | { kind: Reaction, priority: false }} OceanAction */
 
-    /** @param {ReceiptView} props */
-    function Ocean({ receipt, running, delivery }) {
+    /** @param {ReceiptView & { decoration: Decoration, canPickShell: boolean, onPickShell: () => void }} props */
+    function Ocean({ receipt, running, delivery, decoration, canPickShell, onPickShell }) {
       const requestId = receipt?.stage === 'accepted' ? receipt.evidence.requestId : undefined;
       const delivered = deliveredStep(receipt) !== undefined;
       const deliverySeq = delivery?.seq;
@@ -881,7 +1155,7 @@ window.__ModuleLoader__.load({
       return createElement('div', {
         className: 'whale-express-ocean', 'data-whale-mode': mode, 'data-whale-action': action?.kind,
         style: { '--whale-action-duration': `${duration}ms` },
-      }, createElement(Courier, {}),
+      }, createElement(Courier, { decoration }),
       createElement('button', {
         ref: whaleButton, type: 'button', className: 'whale-express-pet', 'aria-label': '摸摸小鲸',
         'aria-disabled': paused, onClick: () => play(mode),
@@ -890,8 +1164,64 @@ window.__ModuleLoader__.load({
         tabIndex: mode === 'idle' ? -1 : 0, 'aria-disabled': paused || mode === 'idle',
         onClick: () => { if (mode !== 'idle') play('bubble'); },
       }, createElement('span', { className: 'whale-express-bubble', 'aria-hidden': true })),
+      createElement('button', {
+        type: 'button', className: 'whale-express-shell', 'aria-label': '拾取贝壳',
+        'aria-disabled': !canPickShell,
+        onMouseDown: (/** @type {MouseEvent} */ event) => { if (event.button === 0) event.preventDefault(); },
+        onClick: () => { if (canPickShell) onPickShell(); },
+      }, createElement('svg', { viewBox: '-9 -7 18 15', 'aria-hidden': 'true' },
+        createElement('path', {
+          d: 'M0 6C-4 6-9 1-8-3Q-7-5-5-4Q-3-7 0-5Q3-7 5-4Q7-5 8-3C9 1 4 6 0 6Z',
+          fill: 'var(--whale-shell)', stroke: 'currentColor',
+        }),
+        createElement('path', { d: 'M0 5L-5-2M0 5V-4M0 5L5-2', fill: 'none', stroke: 'currentColor' }))),
       createElement('span', { className: 'whale-express-feedback', 'aria-live': 'polite' },
         action?.priority === false ? reactions[action.kind] : null));
+    }
+
+    const decorationNames = { none: '不佩戴', shell: '贝壳徽章', star: '海星发夹' };
+
+    /** @param {{ snapshot: GrowthSnapshot, growth: ReturnType<typeof createGrowthStore> }} props */
+    function Wardrobe({ snapshot: { status, progress }, growth }) {
+      const dialog = useRef(/** @type {HTMLDialogElement | null} */ (null));
+      const ready = status === 'ready';
+      const { points, deliveries, shells, firstFollowUp, equipped, shellAvailable } = progress;
+
+      /** @param {Decoration} decoration */
+      function option(decoration) {
+        const cost = decorationPoints[decoration];
+        const unlocked = points >= cost;
+        const selected = decoration === equipped;
+        return createElement('li', { key: decoration },
+          createElement('button', {
+            type: 'button', disabled: !ready || !unlocked, 'aria-pressed': selected,
+            onClick: () => { void growth.equip(decoration); },
+          }, decorationNames[decoration]),
+          selected ? '已佩戴' : unlocked ? '已解锁' : `${cost} 成长值解锁`);
+      }
+
+      return createElement('div', { 'data-whale-growth': status },
+        createElement('button', {
+          type: 'button', className: 'whale-express-growth-button', 'aria-haspopup': 'dialog',
+          onClick: () => dialog.current?.showModal(),
+        }, '成长与换装'),
+        createElement('span', { role: 'status', 'aria-atomic': 'true', 'data-whale-points': ready ? points : undefined },
+          ready ? `成长值 ${points}` : null),
+        createElement('dialog', { ref: dialog, className: 'whale-express-wardrobe', 'aria-label': '成长与换装' },
+          createElement('header', null, createElement('strong', null, '成长与换装'),
+            createElement('button', { type: 'button', onClick: () => dialog.current?.close() }, '关闭成长与换装')),
+          ready ? createElement('div', null,
+            createElement('p', null, `成长值 ${points} · `,
+              createElement('span', { 'data-whale-deliveries': deliveries }, `已送达 ${deliveries} 封`), ' · ',
+              createElement('span', { 'data-whale-shells': shells }, `已拾取 ${shells} 枚贝壳`)),
+            createElement('p', null, shellAvailable ? '今天可以拾取 1 枚贝壳。' : '今天的贝壳已拾取。'),
+            createElement('strong', null, '成就'),
+            createElement('ul', null,
+              createElement('li', null, `第一封信 · ${deliveries > 0 ? '已达成' : '等待首次送达'}`),
+              createElement('li', null, `本轮续信 · ${firstFollowUp ? '已达成' : '等待送达同轮的后续步骤'}`)),
+            createElement('strong', null, '装饰'),
+            createElement('ul', null, option('none'), option('shell'), option('star')))
+            : createElement('p', { role: 'status' }, status === 'loading' ? '正在读取成长存档…' : '暂时无法保存成长，请检查站点存储权限。')));
     }
 
     /** @param {{ since: number }} props */
@@ -905,10 +1235,11 @@ window.__ModuleLoader__.load({
       return createElement('time', { className: 'whale-express-time', dateTime: `PT${seconds}S` }, `已等待 ${seconds} 秒`);
     }
 
-    /** @param {{ receipts?: ReturnType<typeof observeReceipts> & { id: number } }} props */
-    function ReceiptDock({ receipts }) {
+    /** @param {{ receipts?: ReturnType<typeof observeReceipts> & { id: number }, growth: ReturnType<typeof createGrowthStore> }} props */
+    function ReceiptDock({ receipts, growth }) {
       const source = receipts ?? unavailable;
       const { receipt, running, delivery } = useSyncExternalStore(source.subscribe, source.getSnapshot);
+      const snapshot = useSyncExternalStore(growth.subscribe, growth.getSnapshot);
       const receiptLabel = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt);
       const earlierDelivery = delivery !== undefined && (receipt?.stage !== 'accepted' || delivery.requestId !== receipt.evidence.requestId)
         ? `最近一封信已送达第 ${delivery.turn} 轮第 ${delivery.step} 步` : undefined;
@@ -916,10 +1247,15 @@ window.__ModuleLoader__.load({
       const waitingSince = receipt?.stage === 'accepted' ? receipt.waitingSince : undefined;
       return createElement('div', {
         'data-whale-express': receipts === undefined ? 'unavailable' : receipt?.stage ?? 'idle',
-      }, receipts === undefined ? null : createElement(Ocean, { key: receipts.id, receipt, running, delivery }), createElement('div', null,
+      }, receipts === undefined ? null : createElement(Ocean, {
+        key: receipts.id, receipt, running, delivery, decoration: snapshot.progress.equipped,
+        canPickShell: snapshot.status === 'ready' && snapshot.progress.shellAvailable,
+        onPickShell: () => { void growth.pickShell(); },
+      }), createElement('div', null,
         createElement('div', { role: 'status', 'aria-atomic': 'true' }, label),
         waitingSince === undefined ? null : createElement(WaitingDuration, { key: waitingSince, since: waitingSince }),
         receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
+        receipts === undefined ? null : createElement(Wardrobe, { snapshot, growth }),
       ));
     }
 
@@ -927,6 +1263,7 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       /** @type {Map<import('./dsh-contract').SessionBinding, ReturnType<typeof observeReceipts> & { id: number, stop: () => void }>} */
       const byBinding = new Map();
+      const growth = createGrowthStore();
       let nextId = 0;
 
       ctx.effect(() => {
@@ -936,6 +1273,7 @@ window.__ModuleLoader__.load({
         return () => {
           style.remove();
           for (const observer of byBinding.values()) observer.stop();
+          growth.dispose();
         };
       });
 
@@ -944,19 +1282,21 @@ window.__ModuleLoader__.load({
         id: 'whale-express',
         inject(sessionId) {
           const binding = ctx.sessions.binding(sessionId);
-          if (binding === undefined) return {};
+          if (binding === undefined) return { growth };
           const current = byBinding.get(binding);
-          if (current !== undefined) return { receipts: current };
+          if (current !== undefined) return { receipts: current, growth };
 
           const input = ctx.conversation.input.for(binding.ctx).state;
           const observer = observeReceipts(binding.session, input, ctx, sessionId);
+          const unsubscribeGrowth = observeGrowth(binding.eventSource, growth);
           const stop = binding.ctx.effect(() => () => {
+            unsubscribeGrowth();
             observer.dispose();
             byBinding.delete(binding);
           });
           const receipts = { ...observer, id: nextId++, stop };
           byBinding.set(binding, receipts);
-          return { receipts };
+          return { receipts, growth };
         },
       }, ReceiptDock));
     }

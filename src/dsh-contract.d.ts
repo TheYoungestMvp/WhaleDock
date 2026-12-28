@@ -27,6 +27,7 @@ interface EffectScope {
 export interface SessionBinding {
   readonly ctx: EffectScope;
   readonly session: Observable<SessionSnapshot>;
+  readonly eventSource: Observable<SessionEventWindow>;
 }
 
 export interface ModelFailure {
@@ -59,6 +60,8 @@ export interface SessionEvent {
   readonly time: number;
   readonly surfaceOp?: string;
   readonly data: {
+    readonly id?: string;
+    readonly inherited?: boolean;
     readonly turn?: number;
     readonly step?: number;
     readonly source?: MessageIdentity['source'];
@@ -67,6 +70,15 @@ export interface SessionEvent {
     readonly message?: { readonly content?: readonly { readonly type: string; readonly text?: string; readonly name?: string }[] };
     readonly interrupted?: boolean;
   };
+}
+
+type SessionEventEntry = { readonly type: 'event' | 'transient'; readonly event: SessionEvent };
+
+interface SessionEventWindow {
+  readonly entries: readonly SessionEventEntry[];
+  readonly change:
+    | { readonly kind: 'replace' | 'prepend' | 'append'; readonly entries: readonly SessionEventEntry[] }
+    | { readonly kind: 'settle-assistant' };
 }
 
 export interface AttemptOpening {
