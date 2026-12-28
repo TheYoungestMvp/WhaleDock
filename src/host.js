@@ -49,6 +49,39 @@ function matchesText(message, parts) {
 }
 
 /**
+ * @param {import('./dsh-contract').HostAgent['session']} session
+ * @param {readonly import('./dsh-contract').QueueSelection[]} selections
+ */
+async function readQueueHistory(session, selections) {
+  const end = session.seq;
+  let start = end;
+  for (const { afterSeq } of selections) {
+    if (afterSeq >= end) return;
+    start = Math.min(start, afterSeq);
+  }
+
+  try {
+    const events = await session.readEvents(start + 1, end);
+    if (events.length === end - start - 1 && events.every((event, index) => event.seq === start + 1 + index)) {
+      return { end, events };
+    }
+  } catch {
+    // An unreadable range does not prove the selected items are unchanged.
+  }
+}
+
+/**
+ * @param {HostContext} ctx
+ * @param {import('./dsh-contract').HostAgent} agent
+ * @param {string} sessionId
+ * @param {number} end
+ * @param {AbortSignal} signal
+ */
+function isQueueSnapshotCurrent(ctx, agent, sessionId, end, signal) {
+  return !signal.aborted && agent.session.seq === end && ctx.agents.get(sessionId) === agent;
+}
+
+/**
  * @param {HostContext} ctx
  * @param {import('./dsh-contract').HostAgent} agent
  * @param {Extract<QueueRequest, { kind: 'merge' }>} request
@@ -57,22 +90,15 @@ function matchesText(message, parts) {
  */
 async function mergeQueue(ctx, agent, { sessionId, selections, text }, signal) {
   const { session, inbox } = agent;
-  const end = session.seq;
-  if (selections.some(selection => selection.afterSeq >= end)) return { kind: 'merge-conflict', conflicts: [] };
-  const start = selections.reduce((earliest, selection) => Math.min(earliest, selection.afterSeq), end);
-  const intervening = await session.readEvents(start + 1, end);
-  if (signal.aborted || session.seq !== end || ctx.agents.get(sessionId) !== agent) {
-    return { kind: 'merge-conflict', conflicts: [] };
-  }
-  if (intervening.length !== end - start - 1
-    || intervening.some((event, offset) => event.seq !== start + 1 + offset)) {
-    return { kind: 'merge-conflict', conflicts: [] };
+  const history = await readQueueHistory(session, selections);
+  if (history === undefined || !isQueueSnapshotCurrent(ctx, agent, sessionId, history.end, signal)) {
+    return { kind: 'merge-manual', reason: 'snapshot' };
   }
 
   const queues = { 'next-step': inbox.nextStep, 'next-turn': inbox.nextTurn };
   /** @type {Map<string, number>} */
   const latestInsert = new Map();
-  for (const event of intervening) {
+  for (const event of history.events) {
     if (event.type === 'agent/inbox/spliced') {
       for (const item of event.data.inserted ?? []) latestInsert.set(item.id, event.seq);
     }
@@ -126,17 +152,17 @@ async function manageQueue(ctx, request, signal) {
   if (session.header.origin === 'subagent') return { kind: 'unavailable' };
   if (request.kind === 'merge') return mergeQueue(ctx, agent, request, signal);
   const { selection, action } = request;
-  const { target, index, id, afterSeq, parts } = selection;
-  const end = session.seq;
-  if (afterSeq >= end) return { kind: 'unknown' };
-  const intervening = await session.readEvents(afterSeq + 1, end);
-  if (signal.aborted || session.seq !== end || ctx.agents.get(sessionId) !== agent) return { kind: 'unknown' };
+  const { target, index, id, parts } = selection;
+  const history = await readQueueHistory(session, [selection]);
+  if (history === undefined || !isQueueSnapshotCurrent(ctx, agent, sessionId, history.end, signal)) {
+    return { kind: 'unknown' };
+  }
 
   const queue = target === 'next-turn' ? inbox.nextTurn : inbox.nextStep;
   const message = queue[index];
   if (message?.id !== id) return { kind: queue.some(item => item.id === id) ? 'changed' : 'missing' };
   if (message.source.kind !== 'user') return { kind: 'unavailable' };
-  if (intervening.some(event => event.type === 'agent/inbox/spliced'
+  if (history.events.some(event => event.type === 'agent/inbox/spliced'
     && event.data.inserted?.some(item => item.id === id))) return { kind: 'changed' };
 
   // There is no async boundary from this check to the live Inbox write.

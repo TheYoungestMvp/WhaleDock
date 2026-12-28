@@ -95,7 +95,7 @@ export type QueueResult = { readonly kind: 'capabilities'; readonly edit: boolea
   | { readonly kind: 'applied' | 'changed' | 'missing' | 'unknown' | 'unavailable' | 'invalid' }
   | { readonly kind: 'merge-applied' }
   | { readonly kind: 'merge-conflict'; readonly conflicts: readonly MergeConflict[] }
-  | { readonly kind: 'merge-manual'; readonly reason: 'queues' | 'span' | 'unsupported' };
+  | { readonly kind: 'merge-manual'; readonly reason: 'queues' | 'span' | 'unsupported' | 'snapshot' };
 
 type RpcResult = { readonly ok: true; readonly value: unknown } | { readonly ok: false };
 

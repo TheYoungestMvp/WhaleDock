@@ -832,6 +832,7 @@ window.__ModuleLoader__.load({
       queues: '所选原信分布在不同队列，可逐条核对与处理。',
       span: '所选原信之间有其他消息，可逐条核对与处理。',
       unsupported: '当前宿主无法一次替换所选原信，可逐条核对与处理。',
+      snapshot: '宿主未能核实所选原信的队列记录，本次未合并。请查看每封原信的最新状态，再逐条处理。',
     };
 
     /**
@@ -934,7 +935,7 @@ window.__ModuleLoader__.load({
           publish({ busy: false, merge: { ...merge, outcome: 'applied', note: 'DSH 已确认合并，结果保留在第一封原信的位置。' } });
         } else if (result.kind === 'merge-conflict' && 'conflicts' in result && Array.isArray(result.conflicts)) {
           publish({ busy: false, merge: { ...merge, outcome: 'conflict', conflicts: result.conflicts,
-            note: '队列已变化或未能完成核对。原队列未因本次确认而改变，整理草稿已保留。' } });
+            note: '队列已变化，本次未合并。请核对每封原信的最新状态，整理草稿已保留。' } });
         } else if (result.kind === 'merge-manual' && 'reason' in result
           && typeof result.reason === 'string' && Object.hasOwn(mergeFallback, result.reason)) {
           const reason = /** @type {keyof typeof mergeFallback} */ (result.reason);
@@ -1201,11 +1202,13 @@ window.__ModuleLoader__.load({
       content: '内容已变化', revision: '队列记录已变化',
     };
 
-    /** @param {MergeSelection} original @param {Letter | undefined} latest @param {MergeConflict | undefined} conflict */
-    function mergeRowChange(original, latest, conflict) {
-      if (conflict && conflict.kind !== 'missing') return conflictLabel[conflict.kind];
+    /** @param {MergeSelection} original @param {Letter | undefined} latest */
+    function mergeRowChange(original, latest) {
       const queue = latest?.queue;
-      if (queue === undefined) return conflict?.kind === 'missing' ? conflictLabel.missing : '';
+      if (queue === undefined) {
+        const status = latest?.status;
+        return status === 'claimed' || status === 'delivered' || status === 'canceled' ? conflictLabel.missing : '';
+      }
       if (queue.target !== original.target) return conflictLabel.target;
       if (JSON.stringify(queue.parts) !== JSON.stringify(original.parts)) return conflictLabel.content;
       if (queue.index !== original.index) return conflictLabel.position;
@@ -1229,7 +1232,8 @@ window.__ModuleLoader__.load({
               ...merge.originals.map(original => {
                 const latest = byId.get(original.id);
                 const conflict = conflicts.get(original.id);
-                const change = mergeRowChange(original, latest, conflict);
+                const change = mergeRowChange(original, latest);
+                const previousReason = conflict === undefined ? '' : conflictLabel[conflict.kind];
                 const position = latest?.queue === undefined ? '' : ' · ' + (latest.queue.index + 1) + ' 位';
                 const currentText = latest?.parts?.join('\n') ?? latest?.text;
                 const originalText = original.parts.join('\n');
@@ -1238,7 +1242,8 @@ window.__ModuleLoader__.load({
                   createElement('p', { style: preserve }, originalText),
                   createElement('div', null, '当前 · ', letterStatus[latest?.status ?? 'unknown'],
                     latest?.target === undefined ? '' : ' · ' + queueLabel(latest.target), position),
-                  change ? createElement('div', null, change) : null,
+                  change && (!applied || change !== conflictLabel.missing) ? createElement('div', null, change) : null,
+                  previousReason && previousReason !== change ? createElement('div', null, '上次确认时 · ', previousReason) : null,
                   currentText !== undefined && currentText !== originalText
                     ? createElement('p', { style: preserve }, '当前原信 ', currentText) : null,
                   included.has(original.id) ? null : createElement('div', null, '未选入本次确认'),
