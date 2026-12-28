@@ -21,6 +21,8 @@ dsh --profile web --patch $whalePatch
 
 按 DSH 打印的本地地址打开原生界面。新建空白会话，从原生输入框发送一条普通消息。输入框进入原生发送阶段时显示「正在提交」。DSH 提供这条提交的受理回显后，同一状态行显示「DSH 已接收」。若原生输入框结束提交时仍无受理证据，状态行提示核对会话记录。
 
+小鲸随 DSH 外观在浅色水彩和深色发光两种画风间切换。提交时小鲸前探，收到 DSH 受理证据后点头。首发等待从本页观察到受理时计时，切换主题时计时和动作继续。系统减少动态效果时，小鲸静态显示，文字回执仍可读。
+
 展开「本次计时」查看 DSH 受理、模型调用启动、首个有效回音和首段正文。回音与正文耗时从宿主首次确认入队起算。调用启动使用当前页面观测到的时间，从原生提交起算。工具增量和有内容的推理可确认服务回音，正文时间等到首个非空正文。每次重试有独立的调用记录。宿主事件或起点缺失时，对应时间显示为不可确认。
 
 模型调用失败时，回执显示该次尝试最后已确认的阶段。展开「本次计时」查看各次尝试的结果及相应提示。错误类型来自宿主提供的错误码或 HTTP 状态。普通超时显示「原因未确认」。
@@ -45,4 +47,4 @@ npm run typecheck
 npm pack --dry-run
 ```
 
-工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #7 多条待发送消息追踪](docs/acceptance-issue-7.md) · [Issue #8 送达邮戳与同批回执](docs/acceptance-issue-8.md) · [Issue #9 消息退回与断线恢复](docs/acceptance-issue-9.md)
+工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #6 双主题与受理动作](docs/acceptance-issue-6.md) · [Issue #7 多条待发送消息追踪](docs/acceptance-issue-7.md) · [Issue #8 送达邮戳与同批回执](docs/acceptance-issue-8.md) · [Issue #9 消息退回与断线恢复](docs/acceptance-issue-9.md)
