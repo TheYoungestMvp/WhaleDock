@@ -33,6 +33,10 @@ dsh --profile web --patch $whalePatch
 
 领取后退回的消息回到宿主确认的队列，带有「曾退回队列」标记。收到明确撤回记录时显示「已从队列撤回」。连接恢复后，列表先核对宿主的队列与会话记录，仅从队列消失的消息显示「当前状态待核实」并保留最后确认状态。已有的送达回执按消息标识恢复，每条只显示一枚邮戳。核对过程只读取宿主记录，重新发送由用户使用原生输入框发起。
 
+展开「紧急投递」填写紧急稿。前台任务运行时，可以请求停止。界面分别显示 DSH 受理停止请求、该轮前台的结束结果和新信写入位置。点击「查看旧消息队列」核对各条旧信，可用 DSH 原生队列处理旧信。旧消息仍可能继续执行，留在队列中的旧信可能先于新信写入。前台结束后，核对当前队列并点「确认发送紧急信」才会提交新信。
+
+停止超时后，可以继续等待、在原生会话中处理当前任务，或选择「转为普通排队」。阅读原任务可能继续运行的提示，再点「确认转为普通排队」。草稿和原提交标识保存在当前浏览器标签页。刷新或断线恢复后，插件按原标识核对 DSH 队列及会话历史。证据缺失时显示待核实，保留原稿并锁定再次发送。
+
 ## 卸载与重装
 
 停止用上述命令启动的 DSH Web 进程，再用同一配置运行 `dsh --profile web`。原生输入和历史仍由 DSH 管理。重装时重新加上同一个 `--patch $whalePatch` 参数。由配置管理器加载包时，对应的包级补丁为 `cordis.patch.yml`。
@@ -45,4 +49,4 @@ npm run typecheck
 npm pack --dry-run
 ```
 
-工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #7 多条待发送消息追踪](docs/acceptance-issue-7.md) · [Issue #8 送达邮戳与同批回执](docs/acceptance-issue-8.md) · [Issue #9 消息退回与断线恢复](docs/acceptance-issue-9.md)
+工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #7 多条待发送消息追踪](docs/acceptance-issue-7.md) · [Issue #8 送达邮戳与同批回执](docs/acceptance-issue-8.md) · [Issue #9 消息退回与断线恢复](docs/acceptance-issue-9.md) · [Issue #14 紧急投递与人工确认](docs/acceptance-issue-14.md)
