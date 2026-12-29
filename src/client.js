@@ -689,6 +689,7 @@ window.__ModuleLoader__.load({
       const days = new Map();
       let awardedDeliveries = 0;
       let awardedShells = 0;
+      let reachedDeliveryRewardLimit = false;
       for (const day of rewards.days) {
         const { date, deliveries: awarded, shellPicked } = archiveFields(day, ['date', 'deliveries', 'shellPicked'], growthMessage);
         requireArchive(archiveDate(date) && !days.has(date) && archiveCount(awarded)
@@ -697,12 +698,13 @@ window.__ModuleLoader__.load({
         days.set(date, { date, deliveries: awarded, shellPicked });
         awardedDeliveries += awarded;
         awardedShells += Number(shellPicked);
+        reachedDeliveryRewardLimit ||= awarded === dailyDeliveryRewardLimit;
       }
       const deliveryTokens = archiveTokens(rewards.deliveries);
       const encounters = archiveTokens(rewards.encounters);
       const firstDelivery = deliveries > 0;
       requireArchive(deliveryTokens.length === deliveries && awardedDeliveries <= deliveries && awardedShells === shells
-        && (!firstDelivery || awardedDeliveries > 0)
+        && (awardedDeliveries === deliveries || reachedDeliveryRewardLimit)
         && points === growthRewardPoints({ deliveries: awardedDeliveries, shells, firstDelivery, firstFollowUp }), growthMessage);
       requireArchive(species.reduce((count, sighting) => count + sighting.count, 0) === encounters.length, speciesMessage);
 
