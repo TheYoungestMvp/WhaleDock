@@ -2,6 +2,8 @@
 
 小鲸快递在 DeepSeek Harness（DSH）的原生输入框上方显示投递回执、本次请求计时和待发消息追踪。完整范围见 [SPEC](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)。
 
+从原生输入到黄信封的跟做步骤、阶段源码和实机核对见 [Day15 综合实战](docs/day15-whale-express.md)。
+
 ## 在 DSH Web 中加载
 
 实现以 DSH **0.3.0-rc.5** 的 Web 插件接口为目标。用 `dsh --version` 核对宿主版本，实机结果以验收记录为准。
