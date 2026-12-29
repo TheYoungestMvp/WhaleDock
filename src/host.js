@@ -27,7 +27,9 @@ const isDraft = text => typeof text === 'string' && /\S/u.test(text);
 function isQueueRequest(value) {
   if (!record(value) || typeof value.sessionId !== 'string' || !value.sessionId) return false;
   if (value.kind === 'capabilities') return true;
-  if (value.kind === 'merge') {
+  if (value.kind === 'merge') return typeof value.permit === 'string' && !!value.permit;
+  if (value.kind === 'prepare-merge' || value.kind === 'merge-status') {
+    if (value.kind === 'merge-status' && (typeof value.permit !== 'string' || !value.permit || !offset(value.afterSeq) || typeof value.spanVerified !== 'boolean')) return false;
     const { selections, text } = value;
     return isDraft(text) && Array.isArray(selections) && selections.length >= 2
       && selections.every(selection => isSelection(selection) && isText(selection.parts))
@@ -84,7 +86,7 @@ function isQueueSnapshotCurrent(ctx, agent, sessionId, end, signal) {
 /**
  * @param {HostContext} ctx
  * @param {import('./dsh-contract').HostAgent} agent
- * @param {Extract<QueueRequest, { kind: 'merge' }>} request
+ * @param {Extract<QueueRequest, { kind: 'prepare-merge' }>} request
  * @param {AbortSignal} signal
  * @returns {Promise<QueueResult>}
  */
@@ -136,8 +138,44 @@ async function mergeQueue(ctx, agent, { sessionId, selections, text }, signal) {
   return { kind: 'merge-applied' };
 }
 
-/** @param {HostContext} ctx @param {QueueRequest} request @param {AbortSignal} signal @returns {Promise<QueueResult>} */
-async function manageQueue(ctx, request, signal) {
+/** @typedef {{ agent: import('./dsh-contract').HostAgent, request: Extract<QueueRequest, { kind: 'prepare-merge' }>, result?: Promise<QueueResult> }} MergePermit */
+
+/**
+ * @param {HostContext} ctx
+ * @param {import('./dsh-contract').HostAgent} agent
+ * @param {Extract<QueueRequest, { kind: 'merge-status' }>} request
+ * @param {AbortSignal} signal
+ * @returns {Promise<QueueResult>}
+ */
+async function reconcileMerge(ctx, agent, { sessionId, afterSeq, spanVerified, selections, text }, signal) {
+  const history = await readQueueHistory(agent.session, [{ ...selections[0], afterSeq }]);
+  if (history === undefined || !isQueueSnapshotCurrent(ctx, agent, sessionId, history.end, signal)) {
+    return { kind: 'unknown' };
+  }
+  const first = selections[0];
+  const contiguous = selections.every(({ target, index }, i) => target === first.target && index === first.index + i);
+  if (!contiguous) return { kind: 'merge-not-applied' };
+  const spanEnd = first.index + selections.length;
+  let spanKnown = spanVerified;
+  for (const { type, data } of history.events) {
+    if (type !== 'agent/inbox/spliced' || data.target !== first.target || data.start === undefined) continue;
+    const removed = data.removedCount ?? 0;
+    const inserted = data.inserted ?? [];
+    if (data.start === first.index && removed === selections.length && inserted.length === 1
+      && inserted[0].id === first.id && matchesText(inserted[0], [text])) {
+      // The log gives a range, not the removed IDs. Confirm only if that span was
+      // verified and no intervening splice could have changed which rows it held.
+      return { kind: spanKnown ? 'merge-applied' : 'unknown' };
+    }
+    if (data.start < spanEnd && (data.start + removed > first.index || inserted.length !== removed)) {
+      spanKnown = false;
+    }
+  }
+  return { kind: 'merge-not-applied' };
+}
+
+/** @param {HostContext} ctx @param {Map<string, MergePermit>} permits @param {QueueRequest} request @param {AbortSignal} signal @returns {Promise<QueueResult>} */
+async function manageQueue(ctx, permits, request, signal) {
   const { sessionId } = request;
   const current = ctx.agents.get(sessionId);
   if (current?.session.header.origin === 'subagent') return { kind: 'unavailable' };
@@ -145,12 +183,50 @@ async function manageQueue(ctx, request, signal) {
     return { kind: 'capabilities', edit: true, reorder: typeof current?.inbox.splice === 'function' };
   }
 
+  if (request.kind === 'merge') {
+    const permit = permits.get(request.permit);
+    if (permit === undefined || permit.request.sessionId !== sessionId || permit.agent !== current) return { kind: 'unknown' };
+    permit.result ??= mergeQueue(ctx, permit.agent, permit.request, signal).finally(() => permits.delete(request.permit));
+    return permit.result;
+  }
+  if (request.kind === 'merge-status') {
+    const permit = permits.get(request.permit);
+    if (permit !== undefined) {
+      if (permit.request.sessionId !== sessionId) return { kind: 'unavailable' };
+      // Revoke unused permits before reading history. A delayed request cannot apply after this check.
+      if (permit.result === undefined) permits.delete(request.permit);
+      else {
+        try {
+          const result = await permit.result;
+          if (result.kind !== 'unknown') return result;
+        } catch {
+          // The splice may have committed even if the command threw.
+        }
+      }
+    }
+  }
+
   const resolved = current === undefined ? await ctx.sessionController.resolveAgent(sessionId) : { agent: current };
   if (!('agent' in resolved)) return { kind: 'unavailable' };
   const { agent } = resolved;
   const { session, inbox } = agent;
   if (session.header.origin === 'subagent') return { kind: 'unavailable' };
-  if (request.kind === 'merge') return mergeQueue(ctx, agent, request, signal);
+  if (request.kind === 'prepare-merge') {
+    if (signal.aborted || ctx.agents.get(sessionId) !== agent || agent.session.seq < 1) return { kind: 'unknown' };
+    if (permits.size >= 128) {
+      const oldest = [...permits].find(([, permit]) => permit.result === undefined);
+      if (oldest === undefined) return { kind: 'unknown' };
+      permits.delete(oldest[0]);
+    }
+    const permit = crypto.randomUUID();
+    permits.set(permit, { agent, request });
+    const first = request.selections[0];
+    const queue = first.target === 'next-step' ? agent.inbox.nextStep : agent.inbox.nextTurn;
+    const spanVerified = request.selections.every(({ id, target, index, parts }, i) =>
+      target === first.target && index === first.index + i && queue[index]?.id === id && matchesText(queue[index], parts));
+    return { kind: 'merge-ready', permit, afterSeq: agent.session.seq - 1, spanVerified };
+  }
+  if (request.kind === 'merge-status') return reconcileMerge(ctx, agent, request, signal);
   const { selection, action } = request;
   const { target, index, id, parts } = selection;
   const history = await readQueueHistory(session, [selection]);
@@ -184,13 +260,15 @@ async function manageQueue(ctx, request, signal) {
 
 /** @param {HostContext} ctx */
 export function apply(ctx) {
+  /** @type {Map<string, MergePermit>} */
+  const permits = new Map();
   ctx.effect(() => ctx.connection.rpc.handle('/whale-express',
     async (endpoint, payload, signal, peer) => {
       /** @type {QueueResult} */
       let value = { kind: 'unavailable' };
       if (endpoint === 'queue' && peer.principal.kind === 'owner') {
         try {
-          value = isQueueRequest(payload) ? await manageQueue(ctx, payload, signal) : { kind: 'invalid' };
+          value = isQueueRequest(payload) ? await manageQueue(ctx, permits, payload, signal) : { kind: 'invalid' };
         } catch {
           value = { kind: 'unknown' };
         }

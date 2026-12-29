@@ -30,7 +30,10 @@ export interface SessionBinding {
   readonly ctx: EffectScope;
   readonly session: Observable<SessionSnapshot> & {
     readonly sessionId: string;
-    readonly projections: { faceOf(key: 'inbox'): Observable<Inbox | undefined> };
+    readonly projections: {
+      faceOf(key: 'inbox'): Observable<Inbox | undefined>;
+      seqOf(key: 'inbox'): number | undefined;
+    };
   };
   readonly eventSource: Observable<SessionEventWindow>;
 }
@@ -88,12 +91,15 @@ export type QueueAction = { readonly kind: 'edit'; readonly text: string }
 export type QueueRequest = { readonly sessionId: string } & (
   { readonly kind: 'capabilities' }
   | { readonly kind: 'mutate'; readonly selection: QueueSelection; readonly action: QueueAction }
-  | { readonly kind: 'merge'; readonly selections: readonly MergeSelection[]; readonly text: string }
+  | { readonly kind: 'prepare-merge'; readonly selections: readonly MergeSelection[]; readonly text: string }
+  | { readonly kind: 'merge'; readonly permit: string }
+  | { readonly kind: 'merge-status'; readonly permit: string; readonly afterSeq: number; readonly spanVerified: boolean; readonly selections: readonly MergeSelection[]; readonly text: string }
 );
 
 export type QueueResult = { readonly kind: 'capabilities'; readonly edit: boolean; readonly reorder: boolean }
   | { readonly kind: 'applied' | 'changed' | 'missing' | 'unknown' | 'unavailable' | 'invalid' }
-  | { readonly kind: 'merge-applied' }
+  | { readonly kind: 'merge-ready'; readonly permit: string; readonly afterSeq: number; readonly spanVerified: boolean }
+  | { readonly kind: 'merge-applied' | 'merge-not-applied' }
   | { readonly kind: 'merge-conflict'; readonly conflicts: readonly MergeConflict[] }
   | { readonly kind: 'merge-manual'; readonly reason: 'queues' | 'span' | 'unsupported' | 'snapshot' };
 
@@ -193,9 +199,16 @@ export interface ClientContext extends EffectScope {
   readonly sessions: { binding(id: string): SessionBinding | undefined };
   readonly connection: {
     readonly state: Observable<'connected' | 'connecting' | 'disconnected' | undefined>;
+    readonly generation: Observable<{ readonly id: number } | undefined>;
     readonly rpc: { call(channel: '/whale-express', endpoint: 'queue', payload: QueueRequest, signal: AbortSignal): Promise<RpcResult> };
   };
   readonly remote: { readonly session: {
+    projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<
+      | { readonly ok: false }
+      | { readonly ok: true; readonly value: null
+        | { readonly kind: 'migration-required' }
+        | { readonly kind: 'sequenced'; readonly asOfSeq: number; readonly values: { readonly inbox?: Inbox } } }
+    >;
     follow(request: {
       readonly address: SessionAddress;
       readonly assistantStream: true;
@@ -216,9 +229,12 @@ export interface ClientContext extends EffectScope {
 
 interface ReactExports {
   createElement<Props>(type: string | ((props: Props) => unknown), props: Props | null, ...children: unknown[]): unknown;
+  useId(): string;
   useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
   useState<T>(initial: () => T): [T, (value: T) => void];
   useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
+  useLayoutEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
+  useRef<T>(initial: T): { current: T };
 }
 
 declare global {

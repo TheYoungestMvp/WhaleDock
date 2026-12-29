@@ -2,7 +2,7 @@
 window.__ModuleLoader__.load({
   id: 'whale-express',
   factory(loadModule) {
-    const { createElement, useEffect, useState, useSyncExternalStore } = loadModule('react');
+    const { createElement, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } = loadModule('react');
 
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').SessionSnapshot>} SessionSource */
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').InputState>} InputSource */
@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     /** @typedef {AttemptTiming & { id?: string, anchor?: number, settlementSeq?: number }} Attempt */
     /** @typedef {{ turn: number, step: number, attempts: Attempt[], closed: boolean }} Step */
     /** @typedef {{ acceptedAt?: number, turn?: number, step?: number, attempts: AttemptTiming[], unavailable: boolean, closed: boolean }} Timing */
-    /** @typedef {{ stage: 'submitting' | 'unconfirmed' } | { stage: 'accepted', evidence: Pick<PendingSubmission, 'requestId' | 'placement'>, waiting: boolean, timing?: Timing } | null} Receipt */
+    /** @typedef {{ stage: 'submitting' | 'unconfirmed' } | { stage: 'accepted', evidence: Pick<PendingSubmission, 'requestId' | 'placement'>, waitingSince: number | undefined, timing?: Timing } | null} Receipt */
 
     /** @param {unknown} value */
     const nonEmpty = value => typeof value === 'string' && /\S/u.test(value);
@@ -393,15 +393,15 @@ window.__ModuleLoader__.load({
             : {
               stage: 'accepted',
               evidence: { requestId: accepted.requestId, placement: accepted.placement },
-              waiting: accepted.placement === 'transcript' && turnPending,
+              waitingSince: accepted.placement === 'transcript' && turnPending ? performance.now() : undefined,
             };
           if (next.stage === 'accepted') follower?.track(next.evidence.requestId);
           else {
             follower?.dispose();
             follower = undefined;
           }
-        } else if (receipt?.stage === 'accepted' && receipt.waiting && !turnPending) {
-          next = { ...receipt, waiting: false };
+        } else if (receipt?.stage === 'accepted' && receipt.waitingSince !== undefined && !turnPending) {
+          next = { ...receipt, waitingSince: undefined };
         }
         wasSending = sending;
         publish(next);
@@ -454,7 +454,7 @@ window.__ModuleLoader__.load({
         if (current !== undefined || receipt.timing?.unavailable) return `DSH 已接收${attemptLabel} · 模型回音未确认`;
         if (receipt.evidence.placement === 'queued') return 'DSH 已接收 · 下一轮';
         if (receipt.evidence.placement === 'steering') return 'DSH 已接收 · 本轮下一步';
-        if (receipt.waiting) return 'DSH 已接收 · 等待模型回应';
+        if (receipt.waitingSince !== undefined) return 'DSH 已接收 · 等待模型回应';
         return 'DSH 已接收';
       }
       return '';
@@ -519,14 +519,61 @@ window.__ModuleLoader__.load({
     /** @typedef {{ original: QueueEntry, text: string, blocked?: boolean }} QueueDraft */
     /** @typedef {import('./dsh-contract').MergeSelection & QueueEntry} MergeSelection */
     /** @typedef {import('./dsh-contract').MergeConflict} MergeConflict */
-    /** @typedef {{ originals: MergeSelection[], selections: MergeSelection[], text: string, outcome: 'review' | 'conflict' | 'manual' | 'applied' | 'unknown', conflicts?: readonly MergeConflict[], manualResults?: Readonly<Record<string, string>>, note?: string }} MergeDraft */
+    /** @typedef {{ originals: MergeSelection[], selections: MergeSelection[], text: string, attempt?: { permit: string, afterSeq: number, spanVerified: boolean }, outcome: 'review' | 'conflict' | 'manual' | 'applied' | 'unknown', conflicts?: readonly MergeConflict[], manualResults?: Readonly<Record<string, string>>, note?: string }} MergeDraft */
+    /** @typedef {import('./dsh-contract').Inbox} Inbox */
     /** @typedef {{ turn: number, step: number }} StepLocation */
     /** @typedef {{ seq: number, time: number }} EventPosition */
     /** @typedef {StepLocation & EventPosition} Postmark */
-    /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, postmark?: Postmark, revision?: number, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
-    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, parts?: readonly string[], status: InboxRecord['status'] | 'accepted', observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, queue?: QueueEntry }} Letter */
+    /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, postmark?: Postmark, revision?: number, seq?: number, claim?: number, returned?: number, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
+    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', lastStatus?: 'queued' | 'claimed' | 'accepted', returned?: number, admissionTime?: number, observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, parts?: readonly string[], queue?: QueueEntry }} Letter */
+    /** @typedef {'collect' | 'deliver' | 'return'} CourierMotion */
+    /** @typedef {({ kind: 'deliver', step: string } | { kind: 'collect' | 'return', step?: undefined }) & { seq: number, ids: string[] }} MotionCue */
+    /** @typedef {MotionCue & { beat: number, startedAt: number }} CourierAction */
+    /** @typedef {{ letters: Letter[], reconciling: boolean, partial: boolean, action?: CourierAction, queueRevision?: number }} Mailbox */
+
+    const courierDuration = { collect: 1600, deliver: 1200, return: 1000 };
+    const courierStatus = { collect: 'claimed', return: 'queued' };
+
+    /** @param {Letter[]} letters @param {ReadonlyMap<string, InboxRecord>} known @param {number} through
+     * @param {ReadonlySet<string>} playedDeliveries @param {string | undefined} activeDelivery */
+    function newestMotion(letters, known, through, playedDeliveries, activeDelivery) {
+      /** @type {MotionCue[]} */
+      const cues = [];
+      for (const letter of letters) {
+        if (letter.target === undefined) continue;
+        const postmark = letter.postmark;
+        const claim = known.get(letter.id)?.claim;
+        if (postmark !== undefined && postmark.seq > through) {
+          const step = stepKey(postmark);
+          if (step === activeDelivery || !playedDeliveries.has(step)) {
+            cues.push({ kind: 'deliver', seq: postmark.seq, step, ids: [letter.id] });
+          }
+        } else if (letter.status === courierStatus.collect && claim !== undefined && claim > through) {
+          cues.push({ kind: 'collect', seq: claim, ids: [letter.id] });
+        } else if (letter.status === courierStatus.return && letter.returned !== undefined && letter.returned > through) {
+          cues.push({ kind: 'return', seq: letter.returned, ids: [letter.id] });
+        }
+      }
+      const latest = cues.reduce((first, cue) => cue.seq > first.seq ? cue : first, cues[0]);
+      if (latest === undefined) return undefined;
+      const ids = cues.filter(cue => cue.kind === latest.kind
+        && (latest.step === undefined ? cue.seq === latest.seq : cue.step === latest.step)).flatMap(cue => cue.ids);
+      return { ...latest, ids };
+    }
+
+    function createLetterHistory() {
+      return {
+        inboxBaseline: /** @type {{ seq: number, inbox: Inbox } | undefined} */ (undefined),
+        known: /** @type {Map<string, InboxRecord>} */ (new Map()),
+        observed: /** @type {Map<string, number>} */ (new Map()),
+        acceptedEchoes: /** @type {Map<string, PendingSubmission>} */ (new Map()),
+        confirmedCancellations: /** @type {Map<string, number>} */ (new Map()),
+        confirmedResponses: /** @type {Set<string>} */ (new Set()),
+      };
+    }
 
     const inboxTargets = /** @type {const} */ (['next-step', 'next-turn']);
+    const maxInactiveLetterHistories = 20;
 
     /** @param {StepLocation} location */
     const stepKey = ({ turn, step }) => `${turn}:${step}`;
@@ -551,6 +598,8 @@ window.__ModuleLoader__.load({
       /** @type {Set<string>} */
       const inheritedIds = new Set();
       let inheritedThrough = -1;
+      let inboxSeq = -1;
+      let journalSeq = -1;
       /** @type {StepLocation | undefined} */
       let step;
 
@@ -558,24 +607,24 @@ window.__ModuleLoader__.load({
         records,
         respondedSteps,
         get inheritedThrough() { return inheritedThrough; },
-        /** @param {import('./dsh-contract').Inbox} projection */
+        get inboxSeq() { return inboxSeq; },
+        get journalSeq() { return journalSeq; },
+        /** @param {Inbox} projection */
         seedPending(projection) {
           // Ignore a projection update that disagrees with already observed splices.
           if (inboxTargets.some(target => queues[target].some((id, index) =>
             id !== undefined && id !== projection[target][index]?.id))) return false;
           for (const target of inboxTargets) {
             queues[target] = projection[target].map(message => message.id);
-            for (const message of projection[target]) {
-              if (message.source.kind !== 'user' || records.has(message.id)) continue;
-              records.set(message.id, { message, target, status: 'queued' });
-            }
           }
           return true;
         },
-        /** @param {SessionEvent} event @returns {boolean} whether letter evidence changed */
+        /** @param {SessionEvent} event */
         append(event) {
           const { type, seq, time, data } = event;
+          journalSeq = Math.max(journalSeq, seq);
           if (type === 'agent/inbox/spliced' && data.target !== undefined && data.start !== undefined) {
+            inboxSeq = seq;
             const { target, start, removedCount = 0, inserted = [] } = data;
             const queue = queues[target];
             // A history page may start in the middle of a queue's lifetime.
@@ -583,23 +632,32 @@ window.__ModuleLoader__.load({
             queue.length = Math.max(queue.length, start + removedCount);
             const removed = queue.splice(start, removedCount, ...inserted.map(message => message.id));
             for (const id of removed) {
-              const row = id === undefined ? undefined : records.get(id);
-              if (row === undefined || row.status === 'delivered') continue;
-              row.status = data.outcome === 'canceled' ? 'canceled' : 'claimed';
-              if (row.status === 'claimed') claims.add(row.message.id);
+              if (id === undefined) continue;
+              const cached = known.get(id);
+              const row = records.get(id) ?? (cached?.seq === undefined || cached.seq < seq ? cached : undefined);
+              if (row === undefined || row.postmark !== undefined) continue;
+              const canceled = data.outcome === 'canceled';
+              records.set(id, { ...row, seq, status: canceled ? 'canceled' : 'claimed', claim: canceled ? undefined : seq });
+              if (canceled) claims.delete(id);
+              else claims.add(id);
             }
             for (const message of inserted) {
               if (message.source.kind !== 'user') continue;
-              const previous = records.get(message.id);
+              const cached = known.get(message.id);
+              const previous = records.get(message.id) ?? (cached?.seq !== undefined && cached.seq < seq
+                && cached.seq > inheritedThrough ? cached : undefined);
               if (previous?.postmark !== undefined) continue;
+              // The host puts a returned claim back at the head of the next-turn queue.
+              const returned = target === 'next-turn' && start === 0 && removedCount === 0
+                && previous?.claim !== undefined && previous.message.source.rpcId === message.source.rpcId;
               records.set(message.id, {
-                message, target, status: 'queued', revision: seq,
+                message, target, seq, revision: seq, status: 'queued', returned: returned ? seq : previous?.returned,
                 admission: previous === undefined && complete && !inheritedIds.has(message.id)
                   ? { seq, time } : previous?.admission,
               });
               claims.delete(message.id);
             }
-            return true;
+            return;
           }
           if (type === 'session/end-seed' && data.inherited === true) {
             // A fork may inherit queue items, but the parent's receipts stay in the parent.
@@ -619,67 +677,148 @@ window.__ModuleLoader__.load({
             step = undefined;
             for (const id of claims) {
               const row = records.get(id);
-              if (row?.status === 'claimed') row.status = 'unknown';
+              if (row?.status === 'claimed') records.set(id, { ...row, seq, status: 'unknown' });
             }
-            const changed = claims.size > 0;
             claims.clear();
-            return changed;
           } else if (type === 'user/message' && event.surfaceOp === 'append' && data.id !== undefined) {
-            if (data.source?.kind !== 'user') return false;
+            if (data.source?.kind !== 'user') return;
             const previous = records.get(data.id) ?? known.get(data.id);
             const requestId = previous?.message.source.rpcId;
-            if (requestId !== undefined && data.source.rpcId !== undefined && requestId !== data.source.rpcId) return false;
-            if ((previous?.postmark?.seq ?? -1) > inheritedThrough || seq <= inheritedThrough) return false;
+            if (requestId !== undefined && data.source.rpcId !== undefined && requestId !== data.source.rpcId) return;
+            if ((previous?.postmark?.seq ?? -1) > inheritedThrough || seq <= inheritedThrough) return;
             // The write itself identifies the message when the first enqueue is outside the visible window.
             const message = data.content === undefined && previous !== undefined ? previous.message
               : { id: data.id, source: data.source, content: data.content ?? [] };
             records.set(data.id, {
               ...previous,
-              message,
+              message, seq, claim: undefined,
               status: step === undefined ? 'unknown' : 'delivered',
               postmark: step === undefined ? undefined : { ...step, seq, time },
             });
             claims.delete(data.id);
-            return true;
           } else if ((type === 'assistant/attempt' || (type === 'assistant/message' && event.surfaceOp === 'append'))
             && data.turn !== undefined && data.step !== undefined) {
             const key = stepKey({ turn: data.turn, step: data.step });
-            if (!respondedSteps.has(key) && settledTiming(event).responseAt !== undefined) {
-              respondedSteps.add(key);
-              return true;
-            }
+            if (!respondedSteps.has(key) && settledTiming(event).responseAt !== undefined) respondedSteps.add(key);
           }
-          return false;
         },
       };
     }
 
-    /** @param {import('./dsh-contract').SessionBinding} binding @param {ClientContext['connection']['state']} connection */
-    function observeLetters({ session, eventSource }, connection) {
+    /** @param {import('./dsh-contract').SessionBinding} binding @param {ClientContext} ctx @param {string} sessionId @param {ReturnType<typeof createLetterHistory>} history */
+    function observeLetters({ session, eventSource }, { connection, remote }, sessionId, history) {
       const inbox = session.projections.faceOf('inbox');
       /** @type {Set<() => void>} */
       const listeners = new Set();
-      /** @type {Map<string, InboxRecord>} */
-      const known = new Map();
-      /** @type {Map<string, number>} */
-      const observed = new Map();
-      /** @type {Map<string, PendingSubmission>} */
-      const acceptedEchoes = new Map();
-      /** @type {Set<string>} */
-      const confirmedResponses = new Set();
-      /** @type {Letter[]} */
-      let letters = [];
+      const { known, observed, acceptedEchoes, confirmedCancellations, confirmedResponses } = history;
+      /** @type {Mailbox} */
+      let mailbox = { letters: [], reconciling: true, partial: false };
       let fold = foldInbox(false, known);
       let needsQueueBaseline = false;
+      let historyGeneration = session.getSnapshot().openState === 'open' ? connection.generation.getSnapshot()?.id : undefined;
+      let cancellationGeneration = connection.generation.getSnapshot()?.id;
+      let cancellationCheckedThrough = -1;
+      let cancellationReadThrough = -1;
+      /** @type {AbortController | undefined} */
+      let cancellationRead;
       let scheduled = false;
       let disposed = false;
+      let motionThrough = -1;
+      let beat = 0;
+      /** @type {Set<string>} */
+      const playedDeliveries = new Set();
+      /** @type {CourierAction | undefined} */
+      let action;
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
+      let motionTimer;
+
+      function notify() {
+        for (const listener of listeners) listener();
+      }
+
+      function clearMotion() {
+        clearTimeout(motionTimer);
+        motionTimer = undefined;
+        action = undefined;
+      }
+
+      /** @param {Letter[]} letters @param {boolean} current @param {boolean} synchronized */
+      function updateMotion(letters, current, synchronized) {
+        if (!current) {
+          clearMotion();
+          motionThrough = fold.journalSeq;
+          return;
+        }
+        const now = performance.now();
+        if (action !== undefined && now - action.startedAt >= courierDuration[action.kind]) clearMotion();
+        const cue = newestMotion(letters, known, motionThrough, playedDeliveries, action?.step);
+        if (cue !== undefined) {
+          motionThrough = cue.seq;
+          // One delivery can arrive in several frames for the same turn and step.
+          if (cue.kind === 'deliver' && action?.kind === cue.kind && action.step === cue.step) {
+            action = { ...action, ids: [...action.ids, ...cue.ids] };
+            return;
+          }
+          clearMotion();
+          if (cue.kind === 'deliver') playedDeliveries.add(cue.step);
+          action = { ...cue, beat: ++beat, startedAt: now };
+          motionTimer = setTimeout(() => {
+            clearMotion();
+            mailbox = { ...mailbox, action: undefined };
+            notify();
+          }, courierDuration[cue.kind]);
+        } else if (action?.kind === 'collect' || action?.kind === 'return') {
+          const expected = courierStatus[action.kind];
+          const actors = new Set(action.ids);
+          // While the streams are catching up, only a matching journal transition can displace a confirmed actor.
+          const ids = letters.filter(({ id, status }) => actors.has(id) && (status === expected
+            || (!synchronized && status === 'unknown' && fold.records.get(id)?.status === expected))).map(({ id }) => id);
+          if (ids.length === 0) clearMotion();
+          else if (ids.length !== action.ids.length) action = { ...action, ids };
+        }
+      }
+
+      /** @param {number} seq */
+      async function checkCancellationCut(seq) {
+        if (cancellationRead !== undefined || seq <= cancellationCheckedThrough) return;
+        cancellationCheckedThrough = seq;
+        const request = new AbortController();
+        cancellationRead = request;
+        try {
+          // A native queue move records two splices in one command. Read after the command completes.
+          const result = await remote.session.projections({ sessionId }, request.signal);
+          if (!request.signal.aborted && result.ok && result.value?.kind === 'sequenced' && result.value.values.inbox !== undefined) {
+            cancellationReadThrough = result.value.asOfSeq;
+          }
+        } catch {
+          // Leave the removal unconfirmed until another host baseline is available.
+        } finally {
+          if (!request.signal.aborted) {
+            cancellationRead = undefined;
+            schedule();
+          }
+        }
+      }
 
       function publish() {
-        const { pendingSubmissions, openState, subagent } = session.getSnapshot();
-        const current = openState === 'open' && connection.getSnapshot() === 'connected';
-        const projection = inbox.getSnapshot();
-        if (needsQueueBaseline && current && projection !== undefined) {
-          needsQueueBaseline = !fold.seedPending(projection);
+        const { pendingSubmissions, openState, running, subagent } = session.getSnapshot();
+        const generation = connection.generation.getSnapshot()?.id;
+        if (generation !== cancellationGeneration) {
+          cancellationGeneration = generation;
+          cancellationCheckedThrough = -1;
+          cancellationReadThrough = -1;
+          cancellationRead?.abort();
+          cancellationRead = undefined;
+        }
+        const current = openState === 'open' && connection.state.getSnapshot() === 'connected'
+          && generation !== undefined && generation === historyGeneration;
+        const projectionSeq = session.projections.seqOf('inbox');
+        // An inbox snapshot may arrive on its own stream before or after the matching journal records.
+        const synchronized = current && projectionSeq !== undefined && projectionSeq >= fold.inboxSeq && projectionSeq <= fold.journalSeq;
+        const projection = synchronized ? inbox.getSnapshot() : undefined;
+        if (projection !== undefined && projectionSeq !== undefined) {
+          history.inboxBaseline = { seq: projectionSeq, inbox: projection };
+          if (needsQueueBaseline) needsQueueBaseline = !fold.seedPending(projection);
         }
         for (const echo of pendingSubmissions) acceptedEchoes.set(echo.requestId, echo);
         /** @type {Map<string, { message: InboxMessage, target: InboxTarget, index: number }>} */
@@ -693,6 +832,7 @@ window.__ModuleLoader__.load({
         for (const [id, record] of known) {
           if (record.postmark !== undefined && record.postmark.seq <= fold.inheritedThrough) {
             known.delete(id);
+            confirmedCancellations.delete(id);
             confirmedResponses.delete(id);
           }
         }
@@ -701,7 +841,10 @@ window.__ModuleLoader__.load({
           const oldAdmission = earlier?.admission;
           const admission = oldAdmission !== undefined && oldAdmission.seq > fold.inheritedThrough
             && (row.admission === undefined || oldAdmission.seq <= row.admission.seq) ? oldAdmission : row.admission;
-          known.set(id, { ...(earlier?.postmark !== undefined ? earlier : row), admission });
+          const latest = earlier !== undefined && (earlier.postmark !== undefined || (earlier.seq ?? -1) > (row.seq ?? -1))
+            ? earlier : row;
+          const returned = (earlier?.returned ?? -1) > (row.returned ?? -1) ? earlier?.returned : row.returned;
+          known.set(id, { ...latest, admission, returned });
         }
         for (const [id, pendingRow] of pending) {
           if (!known.has(id) && !fold.records.has(id)) known.set(id, { ...pendingRow, status: 'queued' });
@@ -716,11 +859,22 @@ window.__ModuleLoader__.load({
           if (record === undefined) continue;
           const pendingRow = pending.get(id);
           const { admission, postmark } = record;
-          const terminal = postmark !== undefined || record.status === 'canceled';
-          const claimed = fold.records.get(id)?.status === 'claimed';
-          const status = terminal ? record.status : !current ? 'unknown'
-            : claimed ? (pendingRow === undefined ? 'claimed' : 'unknown')
-            : pendingRow !== undefined ? 'queued' : 'unknown';
+          const cancellation = record.status === 'canceled' ? record.seq : undefined;
+          if (cancellation === undefined || pendingRow !== undefined) {
+            confirmedCancellations.delete(id);
+          } else if (synchronized && fold.records.get(id)?.seq === cancellation && confirmedCancellations.get(id) !== cancellation) {
+            if (cancellation <= cancellationReadThrough && cancellationReadThrough <= fold.journalSeq) {
+              confirmedCancellations.set(id, cancellation);
+            } else if (cancellation > cancellationReadThrough) {
+              void checkCancellationCut(cancellation);
+            }
+          }
+          const cancelConfirmed = cancellation !== undefined && cancellation === confirmedCancellations.get(id);
+          const status = postmark !== undefined ? 'delivered' : cancelConfirmed ? 'canceled' : !current ? 'unknown'
+            : pendingRow !== undefined ? 'queued'
+            : fold.records.get(id)?.status === 'claimed' && (projectionSeq ?? -1) <= fold.journalSeq ? 'claimed' : 'unknown';
+          const lastStatus = status !== 'unknown' ? undefined : record.claim !== undefined ? 'claimed'
+            : record.status === 'queued' ? 'queued' : undefined;
           const message = status === 'queued' ? pendingRow?.message ?? record.message : record.message;
           const target = status === 'queued' ? pendingRow?.target ?? record.target : record.target;
           const content = message.content.map(block => block.type === 'text' ? block.text : undefined);
@@ -745,7 +899,8 @@ window.__ModuleLoader__.load({
           }
           if (postmark !== undefined && fold.respondedSteps.has(stepKey(postmark))) confirmedResponses.add(id);
           next.push({
-            id, requestId, target, status, postmark, queue, parts, text: preview(message),
+            id, requestId, target, status, lastStatus, postmark, queue, parts, returned: record.returned, text: preview(message),
+            admissionTime: admission?.time,
             responseConfirmed: confirmedResponses.has(id),
             observedAt: observed.get(id),
             waitMs: postmark !== undefined && admission !== undefined && admission.seq < postmark.seq
@@ -753,16 +908,24 @@ window.__ModuleLoader__.load({
               && postmark.time >= admission.time ? postmark.time - admission.time : undefined,
           });
         }
+        const pendingRequests = new Set(pendingSubmissions.map(echo => echo.requestId));
         for (const echo of acceptedEchoes.values()) {
+          const awaitingInbox = current && pendingRequests.has(echo.requestId);
           next.push({
             id: echo.requestId, requestId: echo.requestId, text: echo.text || '消息',
             target: echo.placement === 'queued' ? 'next-turn' : echo.placement === 'steering' ? 'next-step' : undefined,
-            status: 'accepted',
+            status: awaitingInbox ? 'accepted' : 'unknown', lastStatus: awaitingInbox ? undefined : 'accepted',
           });
         }
-        if (JSON.stringify(next) === JSON.stringify(letters)) return;
-        letters = next;
-        for (const listener of listeners) listener();
+        updateMotion(next, current, synchronized);
+        const updated = {
+          letters: next, reconciling: !current || (projectionSeq !== undefined && !synchronized),
+          partial: eventSource.getSnapshot().hasMore, action,
+          queueRevision: projection === undefined ? undefined : projectionSeq,
+        };
+        if (JSON.stringify(updated) === JSON.stringify(mailbox)) return;
+        mailbox = updated;
+        notify();
       }
 
       function schedule() {
@@ -778,26 +941,48 @@ window.__ModuleLoader__.load({
       function rebuild() {
         const { entries, hasMore } = eventSource.getSnapshot();
         fold = foldInbox(!hasMore, known);
-        for (const entry of entries) if (entry.type === 'event') fold.append(entry.event);
         needsQueueBaseline = hasMore;
+        const baseline = history.inboxBaseline;
+        const first = entries.find(entry => entry.type === 'event');
+        // Reuse older queue positions only when the journal contains every later splice.
+        let restoreBaseline = hasMore && baseline !== undefined && first !== undefined && first.event.seq <= baseline.seq + 1;
+        for (const entry of entries) {
+          if (entry.type !== 'event') continue;
+          if (restoreBaseline && baseline !== undefined && entry.event.seq > baseline.seq) {
+            needsQueueBaseline = !fold.seedPending(baseline.inbox);
+            restoreBaseline = false;
+          }
+          fold.append(entry.event);
+        }
       }
 
-      const subscriptions = [session.subscribe(schedule), inbox.subscribe(schedule), connection.subscribe(schedule),
+      const subscriptions = [session.subscribe(schedule), inbox.subscribe(schedule), connection.state.subscribe(schedule),
+        connection.generation.subscribe(schedule),
         eventSource.subscribe(() => {
           const { change } = eventSource.getSnapshot();
           if (change.kind === 'replace' || change.kind === 'prepend') {
+            if (change.kind === 'replace') historyGeneration = connection.generation.getSnapshot()?.id;
             rebuild();
+            if (change.kind === 'replace') {
+              clearMotion();
+              motionThrough = fold.journalSeq;
+            }
             schedule();
           } else if (change.kind === 'append') {
-            for (const entry of change.entries) if (entry.type === 'event' && fold.append(entry.event)) schedule();
-          } else if (change.kind === 'settle-assistant' && change.entry !== undefined && fold.append(change.entry.event)) {
+            for (const entry of change.entries) if (entry.type === 'event') {
+              fold.append(entry.event);
+              schedule();
+            }
+          } else if (change.kind === 'settle-assistant' && change.entry !== undefined) {
+            fold.append(change.entry.event);
             schedule();
           }
         })];
       rebuild();
+      motionThrough = fold.journalSeq;
       publish();
       return {
-        getSnapshot: () => letters,
+        getSnapshot: () => mailbox,
         /** @param {() => void} listener */
         subscribe(listener) {
           listeners.add(listener);
@@ -805,6 +990,8 @@ window.__ModuleLoader__.load({
         },
         dispose() {
           disposed = true;
+          cancellationRead?.abort();
+          clearMotion();
           for (const unsubscribe of subscriptions) unsubscribe();
           listeners.clear();
         },
@@ -848,31 +1035,45 @@ window.__ModuleLoader__.load({
      * @param {import('./dsh-contract').SessionBinding} binding
      * @param {ClientContext} ctx
      * @param {ReturnType<typeof observeLetters>} letters
-     * @param {Map<string, QueueDraft>} drafts
-     * @param {Map<string, MergeDraft>} merges
      */
-    function manageLetters({ session }, ctx, letters, drafts, merges) {
+    function manageLetters({ session }, ctx, letters) {
       const { sessionId } = session;
+      const storageKey = 'whale-express:queue-drafts:' + sessionId;
+      /** @type {{ draft?: QueueDraft, merge?: MergeDraft }} */
+      let saved = {};
+      try {
+        const stored = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');
+        if (stored?.draft?.original && typeof stored.draft.text === 'string') saved.draft = stored.draft;
+        if (Array.isArray(stored?.merge?.originals) && Array.isArray(stored.merge.selections)
+          && typeof stored.merge.text === 'string') saved.merge = stored.merge;
+      } catch {
+        // Storage may be unavailable. A merge is dispatched only after saving its permit.
+      }
       const lifetime = new AbortController();
       /** @type {Set<() => void>} */
       const listeners = new Set();
       /** @type {{ access: 'checking' | 'unavailable' | 'ready', reorder: boolean, busy: boolean, draft?: QueueDraft, selected: readonly string[], merge?: MergeDraft, notice: string }} */
-      let state = { access: 'checking', reorder: false, busy: false, draft: drafts.get(sessionId),
-        selected: [], merge: merges.get(sessionId), notice: '' };
+      let state = { access: 'checking', reorder: false, busy: false, draft: saved.draft,
+        selected: [], merge: saved.merge, notice: '' };
       let active = false;
       let probeId = 0;
 
-      /** @param {Partial<typeof state>} changes */
-      function publish(changes) {
-        if (lifetime.signal.aborted) return;
-        if ('merge' in changes) {
-          if (changes.merge === undefined) merges.delete(sessionId);
-          else merges.set(sessionId, changes.merge);
+      /** @param {Partial<typeof state>} changes @param {boolean} [requireSaved] */
+      function publish(changes, requireSaved = false) {
+        if (lifetime.signal.aborted) return false;
+        const next = { ...state, ...changes };
+        if (next.draft !== state.draft || next.merge !== state.merge) {
+          try {
+            if (next.draft === undefined && next.merge === undefined) sessionStorage.removeItem(storageKey);
+            else sessionStorage.setItem(storageKey, JSON.stringify({ draft: next.draft, merge: next.merge }));
+          } catch {
+            if (requireSaved) return false;
+            next.notice = '浏览器无法保存草稿，当前页面仍保留内容。';
+          }
         }
-        state = { ...state, ...changes };
-        if (state.draft === undefined) drafts.delete(sessionId);
-        else drafts.set(sessionId, state.draft);
+        state = next;
         for (const listener of listeners) listener();
+        return true;
       }
 
       /** @param {import('./dsh-contract').QueueRequest} request */
@@ -904,20 +1105,21 @@ window.__ModuleLoader__.load({
       }
 
       /** @param {string} id */
-      const current = id => letters.getSnapshot().find(letter => letter.id === id)?.queue;
+      const current = id => letters.getSnapshot().letters.find(letter => letter.id === id)?.queue;
 
       /** @param {readonly string[]} ids */
       function selectedNow(ids) {
         const selected = new Set(ids);
         // Mailbox order follows the host inbox: next step first, then next turn.
-        return letters.getSnapshot().flatMap(letter => {
+        return letters.getSnapshot().letters.flatMap(letter => {
           const entry = selected.has(letter.id) ? mergeSelection(letter) : undefined;
           return entry === undefined ? [] : [entry];
         });
       }
 
       function ready() {
-        return active && !state.busy && state.access === 'ready' && session.getSnapshot().openState === 'open'
+        return active && !state.busy && state.access === 'ready' && letters.getSnapshot().queueRevision !== undefined
+          && session.getSnapshot().openState === 'open'
           && ctx.connection.state.getSnapshot() === 'connected';
       }
 
@@ -928,18 +1130,38 @@ window.__ModuleLoader__.load({
           publish({ merge: { ...merge, note: '整理草稿不能全为空白。' } });
           return;
         }
-        // If the page disconnects while waiting, reopening the draft must keep the result uncertain.
-        publish({ busy: true, merge: { ...merge, outcome: 'unknown', note: undefined } });
-        const result = await call({ sessionId, kind: 'merge', selections: merge.selections, text: merge.text });
+        publish({ busy: true, notice: '' });
+        const prepared = await call({ sessionId, kind: 'prepare-merge', selections: merge.selections, text: merge.text });
+        if (prepared.kind !== 'merge-ready' || !('permit' in prepared) || typeof prepared.permit !== 'string'
+          || !('afterSeq' in prepared) || typeof prepared.afterSeq !== 'number'
+          || !('spanVerified' in prepared) || typeof prepared.spanVerified !== 'boolean') {
+          publish({ busy: false, notice: '无法开始合并，草稿已保留。' });
+          return;
+        }
+        const attempt = { permit: prepared.permit, afterSeq: prepared.afterSeq, spanVerified: prepared.spanVerified };
+        const pending = /** @type {MergeDraft} */ ({ ...merge, attempt, outcome: 'unknown', note: undefined });
+        if (!publish({ merge: pending }, true)) {
+          publish({ busy: false, notice: '浏览器无法保存核对记录，本次未提交。' });
+          return;
+        }
+        finishMerge(pending, await call({ sessionId, kind: 'merge', permit: attempt.permit }));
+      }
+
+      /** @param {MergeDraft} merge @param {Awaited<ReturnType<typeof call>>} result */
+      function finishMerge(merge, result) {
+        if (state.merge !== merge) return;
         if (result.kind === 'merge-applied') {
-          publish({ busy: false, merge: { ...merge, outcome: 'applied', note: 'DSH 已确认合并，结果保留在第一封原信的位置。' } });
+          publish({ busy: false, merge: { ...merge, attempt: undefined, outcome: 'applied', note: 'DSH 已确认合并，结果保留在第一封原信的位置。' } });
         } else if (result.kind === 'merge-conflict' && 'conflicts' in result && Array.isArray(result.conflicts)) {
-          publish({ busy: false, merge: { ...merge, outcome: 'conflict', conflicts: result.conflicts,
+          publish({ busy: false, merge: { ...merge, attempt: undefined, outcome: 'conflict', conflicts: result.conflicts,
             note: '队列已变化，本次未合并。请核对每封原信的最新状态，整理草稿已保留。' } });
         } else if (result.kind === 'merge-manual' && 'reason' in result
           && typeof result.reason === 'string' && Object.hasOwn(mergeFallback, result.reason)) {
           const reason = /** @type {keyof typeof mergeFallback} */ (result.reason);
-          publish({ busy: false, merge: { ...merge, outcome: 'manual', note: mergeFallback[reason] } });
+          publish({ busy: false, merge: { ...merge, attempt: undefined, outcome: 'manual', note: mergeFallback[reason] } });
+        } else if (result.kind === 'merge-not-applied') {
+          publish({ busy: false, merge: { ...merge, attempt: undefined, outcome: 'manual',
+            note: 'DSH 已核对原提交，本次未合并。请逐条核对后手动处理。' } });
         } else {
           publish({ busy: false, merge: { ...merge, outcome: 'unknown',
             note: '合并结果待核实。请先核对每条原信和整理草稿。' } });
@@ -955,7 +1177,7 @@ window.__ModuleLoader__.load({
 
       function reconcileDraft() {
         const { draft, busy } = state;
-        if (draft && !busy && !draft.blocked && !sameQueuedText(draft.original, current(draft.original.id))) {
+        if (draft && !busy && !draft.blocked && !letters.getSnapshot().reconciling && !sameQueuedText(draft.original, current(draft.original.id))) {
           publish({ draft: { ...draft, blocked: true }, notice: '原条已有变化，当前草稿已保留。' });
         }
       }
@@ -1017,7 +1239,7 @@ window.__ModuleLoader__.load({
         /** @param {string} text */
         writeMerge(text) {
           const { merge } = state;
-          if (merge && !state.busy && merge.outcome !== 'applied') publish({ merge: { ...merge, text } });
+          if (merge && !state.busy && merge.outcome !== 'applied' && merge.outcome !== 'unknown') publish({ merge: { ...merge, text } });
         },
         confirmMerge,
         reviewMerge() {
@@ -1029,14 +1251,16 @@ window.__ModuleLoader__.load({
             note: selections.length < 2 ? '仍待处理的纯文本不足两条，可核对后逐条处理。'
               : '已按当前队列重新选入待发纯文本。草稿仍保留，请核对已领取或改动的内容后再确认。' } });
         },
-        manualMerge() {
+        async reconcileMerge() {
           const { merge } = state;
-          if (!ready() || !merge || merge.outcome !== 'unknown') return;
-          publish({ merge: { ...merge, outcome: 'manual', note: '请根据队列和回执逐条处理。' } });
+          if (!ready() || merge?.outcome !== 'unknown' || merge.attempt === undefined) return;
+          publish({ busy: true });
+          finishMerge(merge, await call({ kind: 'merge-status', sessionId, ...merge.attempt,
+            selections: merge.selections, text: merge.text }));
         },
         async copyMerge() {
           const { merge } = state;
-          if (!merge || merge.outcome !== 'manual' || !nonEmpty(merge.text) || state.busy) return;
+          if (!ready() || !merge || merge.outcome !== 'manual' || !nonEmpty(merge.text)) return;
           let notice;
           try {
             await navigator.clipboard.writeText(merge.text);
@@ -1047,7 +1271,7 @@ window.__ModuleLoader__.load({
           if (state.merge === merge) publish({ notice });
         },
         closeMerge() {
-          if (!state.busy && !state.draft) publish({ merge: undefined, notice: '' });
+          if (!state.busy && !state.draft && state.merge?.outcome !== 'unknown') publish({ merge: undefined, notice: '' });
         },
         /** @param {QueueEntry} original */
         edit(original) {
@@ -1095,6 +1319,7 @@ window.__ModuleLoader__.load({
       canceled: '已从队列撤回', delivered: '已写入', unknown: '当前状态待核实',
     };
 
+    const lastLetterStatus = { accepted: 'DSH 已接收', queued: '仍在排队', claimed: '已领取' };
     /** @param {InboxTarget} target */
     const queueLabel = target => target === 'next-step' ? '本轮下一步' : '下一轮';
 
@@ -1133,16 +1358,41 @@ window.__ModuleLoader__.load({
       }, label);
     }
 
-    /** @param {Letter} letter @param {number} now @param {QueueManagement} management @param {QueueManagementState} controls */
-    function renderLetter(letter, now, management, controls) {
-      const { id, target, text, status, postmark, responseConfirmed, observedAt, waitMs, requestId, queue } = letter;
+    /** @param {Letter} letter @param {number} now @param {{ expanded?: boolean, stamp?: boolean, actions?: unknown }} [options] */
+    function renderLetter(letter, now, { expanded = false, stamp = true, actions = null } = {}) {
+      const { id, target, text, status, lastStatus, returned, admissionTime, postmark, responseConfirmed, observedAt, waitMs, requestId } = letter;
       const active = status === 'queued' || status === 'claimed';
       const wait = waitMs !== undefined ? `入队至写入 ${waitMs} ms`
         : active && observedAt !== undefined ? `距本页首次观察约 ${Math.floor(Math.max(0, now - observedAt) / 1000)} 秒` : '等待时间未知';
-      const destination = target === undefined ? undefined : queueLabel(target);
+      const destination = target === undefined ? undefined : target === 'next-step' ? '本轮下一步' : '下一轮';
+      const written = postmark === undefined ? undefined : `已写入${stepLabel(postmark)}`;
+      return createElement(expanded ? 'article' : 'li', {
+        key: `letter:${id}`, 'data-whale-letter': expanded ? undefined : id,
+        'data-whale-open-letter': expanded ? id : undefined, 'data-whale-request': requestId,
+        'data-whale-target': target, 'data-whale-status': status, 'data-whale-wait-ms': waitMs,
+        'data-whale-returned': returned === undefined ? undefined : true,
+        style: { paddingBlock: '0.25rem' },
+      }, createElement('div', {
+        title: text, style: expanded ? { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }
+          : { textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' },
+      }, text), createElement('div', null,
+        destination === undefined ? null : `${destination} · `,
+        written === undefined ? letterStatus[status] : stamp
+          ? createElement('strong', { 'data-whale-postmark': true }, `邮戳 · ${written}`) : written,
+        ` · ${wait}`,
+        returned === undefined ? null : ' · 曾退回队列',
+        returned !== undefined && active && admissionTime !== undefined
+          ? ` · 首次入队 ${new Date(admissionTime).toLocaleTimeString()}` : null,
+        lastStatus === undefined ? null : ` · 最后确认：${lastLetterStatus[lastStatus]}`),
+      postmark === undefined ? null : createElement('div', null, responseConfirmed ? '该步模型服务已响应' : '该步模型回音待确认'),
+      actions);
+    }
+
+    /** @param {Letter} letter @param {QueueManagement} management @param {QueueManagementState} controls */
+    function renderQueueActions({ id, queue }, management, controls) {
       const selecting = controls.merge === undefined;
       const locked = controls.busy || controls.draft !== undefined || (!selecting && controls.merge?.outcome !== 'manual');
-      const actions = queue === undefined || controls.access !== 'ready' ? null : createElement('div', {
+      return queue === undefined || controls.access !== 'ready' ? null : createElement('div', {
         style: { display: 'flex', alignItems: 'baseline', gap: '0.35rem', flexWrap: 'wrap', marginBlock: '0.2rem' },
       }, selecting && queue.parts !== undefined ? createElement('label', {
         style: { display: 'inline-flex', alignItems: 'center', gap: '0.25rem' },
@@ -1154,19 +1404,6 @@ window.__ModuleLoader__.load({
       queue.parts === undefined ? null : queueButton('撤回', () => management.change(queue, { kind: 'remove' }), locked),
       controls.reorder && queue.above !== undefined ? queueButton('上移', () => management.change(queue, { kind: 'move', direction: 'above' }), locked) : null,
       controls.reorder && queue.below !== undefined ? queueButton('下移', () => management.change(queue, { kind: 'move', direction: 'below' }), locked) : null);
-      return createElement('li', {
-        key: `letter:${id}`, 'data-whale-letter': id, 'data-whale-request': requestId,
-        'data-whale-target': target, 'data-whale-status': status, 'data-whale-wait-ms': waitMs,
-        style: { paddingBlock: '0.25rem' },
-      }, createElement('div', {
-        title: text, style: { textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' },
-      }, text), createElement('div', null,
-        destination === undefined ? null : `${destination} · `,
-        postmark === undefined ? letterStatus[status]
-          : createElement('strong', { 'data-whale-postmark': true }, `邮戳 · 已写入${stepLabel(postmark)}`),
-        ` · ${wait}`),
-      postmark === undefined ? null : createElement('div', null, responseConfirmed ? '该步模型服务已响应' : '该步模型回音待确认'),
-      actions);
     }
 
     /** @param {{ letters: Letter[], management: QueueManagement, controls: QueueManagementState }} props */
@@ -1252,7 +1489,7 @@ window.__ModuleLoader__.load({
                   merge.manualResults?.[original.id] ? createElement('div', null, merge.manualResults[original.id]) : null);
               }))),
           createElement('label', null, createElement('strong', null, '整理草稿'), createElement('textarea', {
-            'aria-label': '整理草稿', rows: 5, value: merge.text, readOnly: busy || applied,
+            'aria-label': '整理草稿', rows: 5, value: merge.text, readOnly: busy || applied || merge.outcome === 'unknown',
             style: { display: 'block', width: '100%', resize: 'vertical', background: 'transparent', color: 'inherit',
               border: '1px solid color-mix(in srgb, currentColor 35%, transparent)', borderRadius: '0.35rem', padding: '0.25rem' },
             onChange(/** @type {{ currentTarget: HTMLTextAreaElement }} */ event) { management.writeMerge(event.currentTarget.value); },
@@ -1265,25 +1502,28 @@ window.__ModuleLoader__.load({
           (merge.outcome === 'review' || merge.outcome === 'conflict' || (busy && merge.outcome === 'unknown'))
             ? queueButton('确认合并', management.confirmMerge, merge.outcome !== 'review' || busy || access !== 'ready') : null,
           merge.outcome === 'conflict' ? queueButton('以当前队列重新核对', management.reviewMerge, busy || access !== 'ready') : null,
-          merge.outcome === 'unknown' && !busy ? queueButton('核对后手动处理', management.manualMerge, access !== 'ready') : null,
-          merge.outcome === 'manual' ? queueButton('复制整理稿', management.copyMerge, busy || !nonEmpty(merge.text)) : null,
-          queueButton(applied ? '完成核对' : '放弃整理草稿', management.closeMerge, busy || draft !== undefined)));
+          merge.outcome === 'unknown' && !busy ? queueButton('向 DSH 核对原合并', management.reconcileMerge, access !== 'ready' || merge.attempt === undefined) : null,
+          merge.outcome === 'manual' ? queueButton('复制整理稿', management.copyMerge, busy || access !== 'ready' || !nonEmpty(merge.text)) : null,
+          queueButton(applied ? '完成核对' : '放弃整理草稿', management.closeMerge, busy || draft !== undefined || merge.outcome === 'unknown')));
     }
 
-    /** @param {{ letters: Letter[], management: QueueManagement }} props */
-    function LetterList({ letters, management }) {
+    /** @param {Mailbox & { selected?: Letter, closeLetter: () => void, detailId: string, management: QueueManagement }} props */
+    function LetterList({ letters, reconciling, queueRevision, partial, selected, closeLetter, detailId, management }) {
       const [open, setOpen] = useState(() => false);
       const [now, setNow] = useState(() => performance.now());
-      const controls = useSyncExternalStore(management.subscribe, management.getSnapshot);
+      const queueControls = useSyncExternalStore(management.subscribe, management.getSnapshot);
+      const controls = queueRevision === undefined ? { ...queueControls, access: /** @type {const} */ ('checking') } : queueControls;
       useEffect(() => open ? management.activate() : undefined, [open, management]);
-      const ticking = open && letters.some(({ status }) => status === 'queued' || status === 'claimed');
+      /** @param {Letter} letter */
+      const renderRow = letter => renderLetter(letter, now, { stamp: open || letter.id !== selected?.id, actions: renderQueueActions(letter, management, controls) });
+      const ticking = selected?.status === 'queued' || selected?.status === 'claimed'
+        || (open && letters.some(({ status }) => status === 'queued' || status === 'claimed'));
       useEffect(() => {
         if (!ticking) return;
         setNow(performance.now());
         const timer = setInterval(() => setNow(performance.now()), 1000);
         return () => clearInterval(timer);
       }, [ticking]);
-      if (letters.length === 0 && controls.draft === undefined && controls.merge === undefined) return null;
       const selectedCount = letters.filter(letter => controls.selected.includes(letter.id) && letter.queue?.parts !== undefined).length;
       let availability;
       if (letters.some(letter => letter.status === 'queued')) {
@@ -1292,14 +1532,19 @@ window.__ModuleLoader__.load({
           availability = '当前宿主或会话权限未提供可确认的队列操作。';
         } else if (!controls.reorder) availability = '当前宿主未提供调整顺序能力。';
       }
-      return createElement('details', {
-        'data-whale-letters': true, open,
+      return createElement('div', null, selected === undefined ? null : createElement('section', {
+        id: detailId, className: 'whale-express-open-letter', 'aria-label': '瓶中信件',
+      }, createElement('button', {
+        type: 'button', className: 'whale-express-close-letter', 'aria-label': '关闭瓶中信件', onClick: closeLetter,
+      }, '×'), renderLetter(selected, now, { expanded: true, stamp: !open })), createElement('details', {
+        'data-whale-letters': true, 'data-whale-reconciling': reconciling ? true : undefined, open,
       }, createElement('summary', {
         onClick(/** @type {{ preventDefault(): void }} */ event) {
           event.preventDefault();
           setOpen(!open);
         },
-      }, `消息追踪与送达回执（${letters.length}）`),
+      }, `消息追踪与送达回执（${letters.length}）${reconciling ? ' · 正在核对会话记录' : ''}`),
+      partial ? createElement('div', null, '会话历史未全部加载，部分消息状态待核实。') : null,
       availability ? createElement('p', { style: { marginBlock: '0.3rem' } }, availability) : null,
       controls.notice ? createElement('div', { role: 'status' }, controls.notice) : null,
       createElement(QueueEditor, { letters, management, controls }),
@@ -1309,13 +1554,403 @@ window.__ModuleLoader__.load({
       createElement('ol', { style: { maxHeight: '11rem', overflowY: 'auto', margin: '0.35rem 0', paddingInlineStart: '1.6rem' } },
         ...groupLetters(letters).map(group => {
           const [first] = group;
-          if (group.length === 1 || first.postmark === undefined) return renderLetter(first, now, management, controls);
+          if (group.length === 1 || first.postmark === undefined) return renderRow(first);
           const key = stepKey(first.postmark);
           return createElement('li', {
             key: `batch:${key}`, 'data-whale-batch': key, style: { paddingBlock: '0.25rem' },
           }, createElement('strong', null, `同批回执 · ${stepLabel(first.postmark)} · ${group.length} 封`),
-          createElement('ol', { style: { paddingInlineStart: '1.2rem' } }, ...group.map(letter => renderLetter(letter, now, management, controls))));
-        })));
+          createElement('ol', { style: { paddingInlineStart: '1.2rem' } }, ...group.map(renderRow)));
+        }))));
+    }
+
+    // The DSH theme presenter sets color-scheme on the document. Keep colors
+    // in CSS so a theme change leaves both the receipt and animations in place.
+    const dockStyles = `
+      .whale-express-receipt-row {
+        display: flex;
+        align-items: center;
+        gap: 0.65rem;
+      }
+      [data-whale-express] {
+        min-width: 0;
+        font-size: 0.83rem;
+        overflow-wrap: anywhere;
+      }
+      .whale-express-time {
+        display: block;
+        font-size: 0.75rem;
+        font-variant-numeric: tabular-nums;
+      }
+      [data-whale-ocean] {
+        flex: 0 1 min(11.5rem, 44%);
+        min-width: min(5rem, 34%);
+        border-radius: 0.65rem;
+        background:
+          radial-gradient(ellipse at 26% 0%, light-dark(#fff9e8, #3666b5), transparent 68%),
+          linear-gradient(155deg, light-dark(#e7f4e7, #132851), light-dark(#acd8cf, #10152f));
+      }
+      [data-whale-ocean]:not(:has([data-whale-bottle])) { flex-basis: min(7.5rem, 36%); }
+      .whale-express-bottles {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.15rem;
+        padding: 0 0.25rem 0.25rem;
+        max-height: 5.5rem;
+        overflow: auto;
+      }
+      [data-whale-bottle] {
+        display: grid;
+        place-items: center;
+        width: 1.65rem;
+        min-height: 1.65rem;
+        padding: 0;
+        color: light-dark(#1b4d57, #b8f7ff);
+        border: 1px solid transparent;
+        border-radius: 0.4rem;
+        background: transparent;
+        cursor: pointer;
+      }
+      [data-whale-bottle]:is(:hover, [aria-expanded="true"]) {
+        border-color: currentColor;
+        background: light-dark(#fff8e4aa, #102446aa);
+      }
+      [data-whale-bottle]:focus-visible { outline: 2px solid currentColor; outline-offset: -1px; }
+      .whale-express-bottle {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 0.9rem;
+        height: 0.58rem;
+        border: 1px solid currentColor;
+        border-radius: 0.22rem 0.29rem 0.29rem 0.22rem;
+        background: light-dark(#96d8d4, #39749d);
+        animation: whale-express-drift 2.6s ease-in-out infinite;
+      }
+      .whale-express-bottle::before {
+        content: '';
+        position: absolute;
+        inset-inline-start: -0.28rem;
+        width: 0.25rem;
+        height: 0.28rem;
+        border: 1px solid currentColor;
+        border-radius: 0.12rem;
+        background: light-dark(#bc8255, #e6af69);
+      }
+      .whale-express-bottle::after {
+        content: '';
+        width: 0.43rem;
+        height: 0.29rem;
+        border-radius: 0.07rem;
+        background: light-dark(#fff5db, #ffe49a);
+      }
+      @keyframes whale-express-drift {
+        0%, 100% { transform: translateY(1px) rotate(10deg); }
+        50% { transform: translateY(-1px) rotate(-7deg); }
+      }
+      .whale-express-open-letter {
+        margin-block: 0.3rem;
+        padding: 0.25rem 0.55rem;
+        border-radius: 0.45rem;
+        background: color-mix(in srgb, currentColor 7%, transparent);
+      }
+      .whale-express-close-letter { float: inline-end; margin-inline-start: 0.4rem; }
+      .whale-express-art {
+        --whale-back-light: light-dark(#80adbf, #79b6f0);
+        --whale-back: light-dark(#467ea3, #385eb5);
+        --whale-shadow: light-dark(#325e83, #192c68);
+        --whale-belly: light-dark(#f5ebd3, #a0b6de);
+        --whale-letter-light: light-dark(#f7eedb, #ffe2a1);
+        --whale-ink: light-dark(#2c5676, #82ecff);
+        --whale-wash: light-dark(#91b9cb, #6596ec);
+        --whale-cap: light-dark(#23446a, #1b2963);
+        --whale-reef: light-dark(#87b4a3, #5574cb);
+        --whale-coral: light-dark(#c8868e, #b695f9);
+        --whale-bubble: light-dark(#3d807e, #8bf2f8);
+        --whale-grain: light-dark(#4d53655c, transparent);
+        display: block;
+        width: 100%;
+        height: auto;
+        pointer-events: none;
+      }
+      .whale-express-art .bubble {
+        filter: drop-shadow(0 0 2px light-dark(transparent, #84eeff));
+      }
+      .whale-express-art .courier {
+        filter: drop-shadow(0 0 4px light-dark(transparent, #4799eb99));
+        transform-origin: 60px 29px;
+        animation: whale-express-patrol 4.5s ease-in-out infinite;
+      }
+      .whale-express-art .tail {
+        transform-origin: 40px 32px;
+        animation: whale-express-tail 1.25s ease-in-out infinite;
+      }
+      .whale-express-art .fin {
+        transform-origin: 62px 33px;
+        animation: whale-express-fin 1.85s ease-in-out infinite;
+      }
+      .whale-express-art .letter {
+        filter: drop-shadow(0 0 3px light-dark(transparent, #ffc658bb));
+        transform-origin: 88px 32px;
+        transform: rotate(12deg);
+      }
+      .whale-express-art .mouth { transform-origin: 86px 32px; }
+      [data-whale-ocean]:has([data-whale-bottle]):not([data-whale-action]) .letter { opacity: 0; }
+      [data-whale-submit-motion="submitting"] .courier {
+        animation: whale-express-submit 500ms ease-out both;
+      }
+      [data-whale-submit-motion="accepted"] .courier {
+        animation: whale-express-accept 1150ms ease-in-out both;
+      }
+      [data-whale-bottle-motion="deliver"] { color: light-dark(#815024, #ffe4a2); }
+      [data-whale-bottle-motion="deliver"] .whale-express-bottle {
+        background: light-dark(#ffe29d, #754d31);
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        [data-whale-action="collect"] { --courier-duration: ${courierDuration.collect}ms; }
+        [data-whale-action="deliver"] { --courier-duration: ${courierDuration.deliver}ms; }
+        [data-whale-action="return"] { --courier-duration: ${courierDuration.return}ms; }
+        [data-whale-action-beat="0"] { --courier-motion: whale-express-motion-even; }
+        [data-whale-action-beat="1"] { --courier-motion: whale-express-motion-odd; }
+        [data-whale-action] :is(.courier, .tail, .fin, .mouth, .letter),
+        [data-whale-bottle-motion] .whale-express-bottle {
+          --motion-start: none;
+          --motion-mid: none;
+          --motion-end: none;
+          --motion-opacity-start: 1;
+          --motion-opacity-end: 1;
+          animation: var(--courier-motion) var(--courier-duration) ease-in-out both;
+        }
+        [data-whale-action="collect"] .courier {
+          --motion-mid: translate(5px, 7px) rotate(8deg);
+          --motion-end: translate(3px, -2px);
+        }
+        [data-whale-action="deliver"] .courier {
+          --motion-mid: translate(7px, -7px) rotate(-12deg);
+        }
+        [data-whale-action="return"] .courier {
+          --motion-mid: translate(2px, 5px) rotate(7deg);
+        }
+        [data-whale-action="collect"] .tail { --motion-mid: rotate(-19deg); }
+        [data-whale-action="deliver"] .tail { --motion-mid: rotate(24deg); }
+        [data-whale-action="return"] .tail { --motion-mid: rotate(-13deg); }
+        [data-whale-action="collect"] .fin { --motion-mid: rotate(17deg); }
+        [data-whale-action="deliver"] .fin { --motion-mid: rotate(-27deg); }
+        [data-whale-action="return"] .fin { --motion-mid: rotate(10deg); }
+        [data-whale-action="collect"] .mouth { --motion-mid: scaleY(1.8); }
+        [data-whale-action="deliver"] .mouth { --motion-mid: scaleY(2.1); }
+        [data-whale-action="return"] .mouth { --motion-mid: scaleY(1.4); }
+        [data-whale-action="collect"] .letter {
+          --motion-start: translate(3px, 14px) rotate(22deg) scale(.64);
+          --motion-mid: translate(0, 4px) rotate(16deg);
+          --motion-end: rotate(12deg);
+          --motion-opacity-start: 0;
+        }
+        [data-whale-action="deliver"] .letter {
+          --motion-start: rotate(12deg);
+          --motion-mid: translate(7px, -7px) rotate(-9deg);
+          --motion-end: translate(13px, -12px) rotate(-22deg) scale(.72);
+          --motion-opacity-end: 0;
+        }
+        [data-whale-action="return"] .letter {
+          --motion-start: rotate(12deg);
+          --motion-mid: translate(1px, 6px) rotate(16deg) scale(.85);
+          --motion-end: translate(3px, 13px) rotate(22deg) scale(.64);
+          --motion-opacity-end: 0;
+        }
+        [data-whale-bottle-motion="collect"] .whale-express-bottle {
+          --motion-mid: translateY(-4px) rotate(-18deg);
+        }
+        [data-whale-bottle-motion="deliver"] .whale-express-bottle {
+          --motion-mid: translateY(-5px) rotate(-9deg) scale(1.14);
+          --motion-end: translateY(-6px) scale(.88);
+          --motion-opacity-end: 0;
+        }
+        [data-whale-bottle-motion="return"] .whale-express-bottle {
+          --motion-start: translateY(-5px) rotate(-13deg);
+          --motion-mid: translateY(2px) rotate(18deg);
+        }
+      }
+      /* Alternate the animation names so a second action can restart on the same whale. */
+      @keyframes whale-express-motion-even {
+        from { transform: var(--motion-start, none); opacity: var(--motion-opacity-start, 1); }
+        48% { transform: var(--motion-mid, none); opacity: 1; }
+        to { transform: var(--motion-end, none); opacity: var(--motion-opacity-end, 1); }
+      }
+      @keyframes whale-express-motion-odd {
+        from { transform: var(--motion-start, none); opacity: var(--motion-opacity-start, 1); }
+        48% { transform: var(--motion-mid, none); opacity: 1; }
+        to { transform: var(--motion-end, none); opacity: var(--motion-opacity-end, 1); }
+      }
+      @keyframes whale-express-patrol {
+        0%, 100% { transform: translate(-3px, 1px) rotate(-2deg); }
+        50% { transform: translate(3px, -2px) rotate(2deg); }
+      }
+      @keyframes whale-express-tail {
+        0%, 100% { transform: rotate(-7deg); }
+        50% { transform: rotate(11deg); }
+      }
+      @keyframes whale-express-fin {
+        0%, 100% { transform: rotate(5deg); }
+        50% { transform: rotate(-15deg); }
+      }
+      @keyframes whale-express-submit {
+        from { transform: translate(-2px, 0); }
+        to { transform: translate(4px, -1px) rotate(-5deg); }
+      }
+      @keyframes whale-express-accept {
+        0% { transform: translate(4px, -1px) rotate(-5deg); }
+        35% { transform: translate(8px, -4px) rotate(-13deg); }
+        65% { transform: translate(5px, 2px) rotate(8deg); }
+        100% { transform: translate(0, 0); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .whale-express-bottle,
+        .whale-express-art .courier,
+        .whale-express-art .tail,
+        .whale-express-art .fin { animation: none; }
+      }
+    `;
+
+    /** @param {string} id */
+    function drawCourier(id) {
+      return `
+      <defs>
+        <linearGradient id="${id}-back" x2=".3" y2="1">
+          <stop stop-color="var(--whale-back-light)"/>
+          <stop offset=".29" stop-color="var(--whale-back)"/>
+          <stop offset="1" stop-color="var(--whale-shadow)"/>
+        </linearGradient>
+        <radialGradient id="${id}-belly" cx=".91" cy=".05" r=".72">
+          <stop stop-color="var(--whale-letter-light)"/>
+          <stop offset="1" stop-color="var(--whale-belly)"/>
+        </radialGradient>
+        <linearGradient id="${id}-water" x2="1" y2="1">
+          <stop stop-color="var(--whale-bubble)" stop-opacity=".22"/>
+          <stop offset="1" stop-color="var(--whale-bubble)" stop-opacity="0"/>
+        </linearGradient>
+        <filter id="${id}-paper">
+          <feTurbulence type="fractalNoise" baseFrequency=".82" numOctaves="3" seed="6"/>
+          <feColorMatrix type="saturate" values="0"/>
+          <feComposite in2="SourceGraphic" operator="in"/>
+        </filter>
+      </defs>
+      <path d="M8 0 H19 L52 54 H45Z M26 0 H31 L68 53 H61Z" fill="url(#${id}-water)"/>
+      <path d="M0 45 Q18 40 31 47 Q41 53 58 47 T88 50 T120 43 V58 H0Z"
+        fill="var(--whale-reef)" opacity=".15"/>
+      <path d="M0 47 Q20 42 36 49 T75 50 T120 45 V58 H0Z" fill="var(--whale-reef)" opacity=".35"/>
+      <path d="M12 57 Q16 48 10 44 M15 57 Q19 51 22 50 M108 57 Q102 48 105 44
+               M109 57 Q108 50 115 45 M111 57 Q114 52 118 52"
+        fill="none" stroke="var(--whale-coral)" stroke-width="1.35" stroke-linecap="round"/>
+      <g class="bubble" stroke="var(--whale-bubble)" fill="none" opacity=".65">
+        <circle cx="14" cy="24" r="2.6"/><circle cx="21" cy="16" r="1.25"/>
+        <circle cx="103" cy="16" r="2"/><circle cx="111" cy="10" r=".8"/>
+        <path d="M9 34h.3m28 8h.4m59-31h.3m16 27h.3m-17 8h.4" stroke-linecap="round"/>
+      </g>
+      <g class="courier" stroke="var(--whale-ink)" stroke-width="1.25" stroke-linejoin="round">
+        <path class="tail" fill="url(#${id}-back)"
+          d="M43 34 C33 37 28 31 25 26 C18 27 13 22 14 17
+             C20 16 24 19 26 21 C27 16 31 13 36 14 C38 20 34 25 31 26 C34 30 40 28 44 28Z"/>
+        <path fill="url(#${id}-back)"
+          d="M33 31 C41 33 40 22 49 18 C58 11 74 11 84 17 C93 22 97 32 91 38
+             C85 45 69 47 55 43 C45 40 40 36 33 33Z"/>
+        <path fill="url(#${id}-belly)" stroke="none"
+          d="M45 35 C56 39 65 40 77 37 C82 36 88 31 93 33 C92 40 80 45 67 44 C56 44 49 41 45 35Z"/>
+        <path d="M49 23 Q58 16 69 16 M54 23 Q61 19 66 19"
+          fill="none" stroke="var(--whale-wash)" stroke-linecap="round" opacity=".88"/>
+        <path d="M43 31l4-3m-1 5l5-4m-1 5l4-3m16 10l3-2m1 3l3-2"
+          fill="none" stroke="var(--whale-wash)" stroke-width=".6" stroke-linecap="round" opacity=".6"/>
+        <path d="M56 17 Q55 11 60 7 Q68 4 74 10 L75 14 Q77 14 80 15
+             Q79 18 73 17 L58 19Z" fill="var(--whale-cap)"/>
+        <circle cx="70" cy="12" r="1.9" fill="#ffc658" stroke="none"/>
+        <ellipse cx="78.5" cy="24" rx="2.3" ry="2.6" fill="#142440" stroke="none"/>
+        <circle cx="79.1" cy="23.3" r=".8" fill="#fff8e6" stroke="none"/>
+        <ellipse cx="76" cy="29" rx="3.6" ry="1.7" fill="#f1a6a6" stroke="none"/>
+        <path class="fin" fill="url(#${id}-back)"
+          d="M61 31 Q67 34 64 38 Q61 42 54 42 Q53 38 57 34"/>
+        <g class="letter" stroke="#935c2d" stroke-width=".9">
+          <rect x="87" y="30" width="17" height="12" rx="1.6" fill="#ffd15e"/>
+          <path d="M88 31 L95.5 37 L103 31" fill="#ffe69a"/>
+          <circle cx="95.5" cy="37" r="1.45" fill="#cc6250" stroke="none"/>
+        </g>
+        <path class="mouth" d="M83 31 Q86 34 89 31" fill="none" stroke="#253354" stroke-linecap="round"/>
+      </g>
+      <rect width="120" height="58" fill="var(--whale-grain)" filter="url(#${id}-paper)"/>
+      `;
+    }
+
+    function Courier() {
+      const id = useId();
+      // Preserve the SVG descendants and their animation timelines on receipt updates.
+      const [art] = useState(() => ({ __html: drawCourier(id) }));
+      return createElement('svg', {
+        className: 'whale-express-art',
+        viewBox: '0 0 120 58',
+        width: 120,
+        height: 58,
+        'aria-hidden': 'true',
+        focusable: 'false',
+        dangerouslySetInnerHTML: art,
+      });
+    }
+
+    /** @param {{ letters: Letter[], action?: CourierAction, receipt: Receipt, selectedId?: string, detailId: string, selectLetter: (id: string) => void }} props */
+    function CourierScene({ letters, action, receipt, selectedId, detailId, selectLetter }) {
+      const ocean = useRef(/** @type {HTMLDivElement | null} */ (null));
+      const submission = receipt?.stage === 'accepted' ? receipt.evidence
+        : receipt?.stage === 'submitting' ? receipt : undefined;
+      const previousSubmission = useRef(/** @type {typeof submission} */ (undefined));
+      const stage = receipt?.stage;
+      useLayoutEffect(() => {
+        const scene = ocean.current;
+        if (scene === null) return;
+        const fresh = submission !== previousSubmission.current;
+        previousSubmission.current = submission;
+        if (action !== undefined) {
+          delete scene.dataset.whaleSubmitMotion;
+          // A bottle that joins an active delivery uses the same document timeline as the whale.
+          for (const animation of scene.getAnimations({ subtree: true })) {
+            if (animation instanceof CSSAnimation && animation.animationName.startsWith('whale-express-motion-')) {
+              animation.startTime = action.startedAt;
+            }
+          }
+        } else if (submission === undefined) {
+          delete scene.dataset.whaleSubmitMotion;
+        } else if (fresh && (stage === 'submitting' || stage === 'accepted')) {
+          if (scene.dataset.whaleSubmitMotion === stage) {
+            // React can commit two accepted submissions without painting the intermediate sending phase.
+            delete scene.dataset.whaleSubmitMotion;
+            scene.getAnimations({ subtree: true });
+          }
+          scene.dataset.whaleSubmitMotion = stage;
+        }
+      }, [action, stage, submission]);
+      const actors = new Set(action?.ids);
+      const bottles = letters.filter(({ id, status, target, lastStatus }) => status === 'queued' || status === 'claimed'
+        || (status === 'unknown' && target !== undefined && lastStatus !== 'accepted')
+        || (status === 'delivered' && action?.kind === 'deliver' && actors.has(id)));
+      return createElement('div', {
+        ref: ocean, 'data-whale-ocean': true, 'data-whale-action': action?.kind, 'data-whale-action-step': action?.step,
+        'data-whale-action-beat': action === undefined ? undefined : action.beat % 2,
+      }, createElement(Courier, {}),
+        bottles.length === 0 ? null : createElement('div', { className: 'whale-express-bottles' },
+          ...bottles.map(({ id, status, target, text }, index) => createElement('button', {
+            key: id, type: 'button', 'data-whale-bottle': id, 'data-whale-status': status, 'data-whale-target': target,
+            'data-whale-bottle-motion': actors.has(id) ? action?.kind : undefined,
+            'aria-label': `${target === 'next-step' ? '本轮插话' : '下一轮'}漂流瓶 ${index + 1} · ${letterStatus[status]} · ${text.slice(0, 40)}`,
+            'aria-expanded': selectedId === id, 'aria-controls': selectedId === id ? detailId : undefined,
+            onClick: () => selectLetter(id),
+          }, createElement('span', { className: 'whale-express-bottle', 'aria-hidden': 'true' })))));
+    }
+
+    /** @param {{ since: number }} props */
+    function WaitingDuration({ since }) {
+      const elapsed = () => Math.floor((performance.now() - since) / 1000);
+      const [seconds, setSeconds] = useState(elapsed);
+      useEffect(() => {
+        const timer = setInterval(() => setSeconds(elapsed()), 1000);
+        return () => clearInterval(timer);
+      }, [since]);
+      return createElement('time', { className: 'whale-express-time', dateTime: `PT${seconds}S` }, `已等待 ${seconds} 秒`);
     }
 
     /** @param {{ receipts?: ReturnType<typeof observeReceipts>, letters?: ReturnType<typeof observeLetters>, management?: QueueManagement }} props */
@@ -1324,36 +1959,50 @@ window.__ModuleLoader__.load({
       const receipt = useSyncExternalStore(source.subscribe, source.getSnapshot);
       const letterSource = letters ?? unavailable;
       const mailbox = useSyncExternalStore(letterSource.subscribe, letterSource.getSnapshot);
+      const detailId = useId();
+      const [selection, setSelection] = useState(() => /** @type {{ source: typeof letterSource, id: string } | null} */ (null));
+      const selected = selection?.source === letterSource
+        ? mailbox?.letters.find(({ id }) => id === selection.id) : undefined;
+      const closeLetter = () => setSelection(null);
+      const showLetters = mailbox !== null && (mailbox.letters.length > 0 || mailbox.partial);
       const label = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt);
+      const waitingSince = receipt?.stage === 'accepted' ? receipt.waitingSince : undefined;
       return createElement('div', {
         'data-whale-express': receipts === undefined ? 'unavailable' : receipt?.stage ?? 'idle',
-        style: label === '' && !mailbox?.length ? undefined : {
-          minWidth: 0,
+        style: label === '' && !showLetters ? undefined : {
           padding: '0.25rem 0.65rem', borderRadius: '0.65rem',
-          background: 'color-mix(in srgb, currentColor 6%, transparent)', fontSize: '0.83rem',
-          overflowWrap: 'anywhere',
+          background: 'color-mix(in srgb, currentColor 6%, transparent)',
         },
-      }, createElement('div', {
-        role: 'status', 'aria-atomic': 'true',
-        style: label === '' ? undefined : { display: 'flex', alignItems: 'center', gap: '0.45em' },
-      }, label === '' ? null : createElement('span', { 'aria-hidden': 'true' }, '🐋✉️'), label),
+      }, createElement('div', { className: 'whale-express-receipt-row' },
+        receipts === undefined ? null : createElement(CourierScene, {
+          letters: mailbox?.letters ?? [], action: mailbox?.action, receipt, selectedId: selected?.id, detailId,
+          selectLetter: id => setSelection(id === selected?.id ? null : { source: letterSource, id }),
+        }),
+        createElement('div', null,
+          createElement('div', { role: 'status', 'aria-atomic': 'true' }, label),
+          waitingSince === undefined ? null : createElement(WaitingDuration, { key: waitingSince, since: waitingSince }),
+        )),
       receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
-      mailbox && management ? createElement(LetterList, { letters: mailbox, management }) : null);
+      mailbox !== null && management !== undefined ? createElement(LetterList, { ...mailbox, selected, closeLetter, detailId, management }) : null);
     }
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
     function apply(ctx) {
       /** @type {Map<import('./dsh-contract').SessionBinding, { receipts: ReturnType<typeof observeReceipts>, letters: ReturnType<typeof observeLetters>, management: QueueManagement, stop: () => void }>} */
       const byBinding = new Map();
-      /** @type {Map<string, QueueDraft>} */
-      const drafts = new Map();
-      /** @type {Map<string, MergeDraft>} */
-      const merges = new Map();
 
-      ctx.effect(() => () => {
-        for (const observer of byBinding.values()) observer.stop();
-        drafts.clear();
-        merges.clear();
+      /** @type {Map<string, ReturnType<typeof createLetterHistory>>} */
+      const inactiveLetterHistories = new Map();
+
+      ctx.effect(() => {
+        const style = document.createElement('style');
+        style.textContent = dockStyles;
+        document.head.append(style);
+        return () => {
+          style.remove();
+          for (const observer of byBinding.values()) observer.stop();
+          inactiveLetterHistories.clear();
+        };
       });
 
       ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
@@ -1367,13 +2016,20 @@ window.__ModuleLoader__.load({
 
           const input = ctx.conversation.input.for(binding.ctx).state;
           const receipts = observeReceipts(binding.session, input, ctx, sessionId);
-          const letters = observeLetters(binding, ctx.connection.state);
-          const management = manageLetters(binding, ctx, letters, drafts, merges);
+          const history = inactiveLetterHistories.get(sessionId) ?? createLetterHistory();
+          inactiveLetterHistories.delete(sessionId);
+          const letters = observeLetters(binding, ctx, sessionId, history);
+          const management = manageLetters(binding, ctx, letters);
           const stop = binding.ctx.effect(() => () => {
             management.dispose();
             receipts.dispose();
             letters.dispose();
             byBinding.delete(binding);
+            inactiveLetterHistories.set(sessionId, history);
+            if (inactiveLetterHistories.size > maxInactiveLetterHistories) {
+              const oldest = inactiveLetterHistories.keys().next();
+              if (!oldest.done) inactiveLetterHistories.delete(oldest.value);
+            }
           });
           const observers = { receipts, letters, management, stop };
           byBinding.set(binding, observers);
