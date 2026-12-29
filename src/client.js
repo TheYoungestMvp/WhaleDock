@@ -2,7 +2,7 @@
 window.__ModuleLoader__.load({
   id: 'whale-express',
   factory(loadModule) {
-    const { createElement, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } = loadModule('react');
+    const { createElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } = loadModule('react');
 
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').SessionSnapshot>} SessionSource */
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').InputState>} InputSource */
@@ -1173,16 +1173,23 @@ window.__ModuleLoader__.load({
 
     /** @typedef {import('./dsh-contract').InboxTarget} InboxTarget */
     /** @typedef {import('./dsh-contract').InboxMessage} InboxMessage */
+    /** @typedef {import('./dsh-contract').QueueAction} QueueAction */
+    /** @typedef {import('./dsh-contract').QueueSelection} QueueSelection */
+    /** @typedef {QueueSelection & { revision?: number }} QueueEntry */
+    /** @typedef {{ original: QueueEntry, text: string, blocked?: boolean }} QueueDraft */
+    /** @typedef {import('./dsh-contract').MergeSelection & QueueEntry} MergeSelection */
+    /** @typedef {import('./dsh-contract').MergeConflict} MergeConflict */
+    /** @typedef {{ originals: MergeSelection[], selections: MergeSelection[], text: string, attempt?: { permit: string, afterSeq: number, spanVerified: boolean }, outcome: 'review' | 'conflict' | 'manual' | 'applied' | 'unknown', conflicts?: readonly MergeConflict[], manualResults?: Readonly<Record<string, string>>, note?: string }} MergeDraft */
     /** @typedef {import('./dsh-contract').Inbox} Inbox */
     /** @typedef {{ turn: number, step: number }} StepLocation */
     /** @typedef {{ seq: number, time: number }} EventPosition */
     /** @typedef {StepLocation & EventPosition} Postmark */
-    /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, postmark?: Postmark, seq?: number, claim?: number, returned?: number, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
-    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', lastStatus?: 'queued' | 'claimed' | 'accepted', returned?: number, admissionTime?: number, observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, actions?: string }} Letter */
+    /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, postmark?: Postmark, revision?: number, seq?: number, claim?: number, returned?: number, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
+    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', lastStatus?: 'queued' | 'claimed' | 'accepted', returned?: number, admissionTime?: number, observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, parts?: readonly string[], queue?: QueueEntry }} Letter */
     /** @typedef {'collect' | 'deliver' | 'return'} CourierMotion */
     /** @typedef {({ kind: 'deliver', step: string } | { kind: 'collect' | 'return', step?: undefined }) & { seq: number, ids: string[] }} MotionCue */
     /** @typedef {MotionCue & { beat: number, startedAt: number }} CourierAction */
-    /** @typedef {{ letters: Letter[], reconciling: boolean, partial: boolean, action?: CourierAction }} Mailbox */
+    /** @typedef {{ letters: Letter[], reconciling: boolean, partial: boolean, action?: CourierAction, queueRevision?: number, pendingOrder: string[] }} Mailbox */
 
     const courierDuration = { collect: 1600, deliver: 1200, return: 1000 };
     const courierStatus = { collect: 'claimed', return: 'queued' };
@@ -1304,7 +1311,7 @@ window.__ModuleLoader__.load({
               const returned = target === 'next-turn' && start === 0 && removedCount === 0
                 && previous?.claim !== undefined && previous.message.source.rpcId === message.source.rpcId;
               records.set(message.id, {
-                message, target, seq, status: 'queued', returned: returned ? seq : previous?.returned,
+                message, target, seq, revision: seq, status: 'queued', returned: returned ? seq : previous?.returned,
                 admission: previous === undefined && complete && !inheritedIds.has(message.id)
                   ? { seq, time } : previous?.admission,
               });
@@ -1365,7 +1372,7 @@ window.__ModuleLoader__.load({
       const listeners = new Set();
       const { known, observed, acceptedEchoes, confirmedCancellations, confirmedResponses } = history;
       /** @type {Mailbox} */
-      let mailbox = { letters: [], reconciling: true, partial: false };
+      let mailbox = { letters: [], reconciling: true, partial: false, pendingOrder: [] };
       let fold = foldInbox(false, known);
       let needsQueueBaseline = false;
       let historyGeneration = session.getSnapshot().openState === 'open' ? connection.generation.getSnapshot()?.id : undefined;
@@ -1474,12 +1481,12 @@ window.__ModuleLoader__.load({
           if (needsQueueBaseline) needsQueueBaseline = !fold.seedPending(projection);
         }
         for (const echo of pendingSubmissions) acceptedEchoes.set(echo.requestId, echo);
-        /** @type {Map<string, { message: InboxMessage, target: InboxTarget }>} */
+        /** @type {Map<string, { message: InboxMessage, target: InboxTarget, index: number }>} */
         const pending = new Map();
         for (const target of inboxTargets) {
-          for (const message of projection?.[target] ?? []) {
-            if (message.source.kind === 'user') pending.set(message.id, { message, target });
-          }
+          projection?.[target].forEach((message, index) => {
+            if (message.source.kind === 'user') pending.set(message.id, { message, target, index });
+          });
         }
 
         for (const [id, record] of known) {
@@ -1504,9 +1511,12 @@ window.__ModuleLoader__.load({
         }
 
         const now = performance.now();
+        const lastSeq = eventSource.getSnapshot().entries.findLast(entry => entry.type === 'event')?.event.seq;
         /** @type {Letter[]} */
         const next = [];
-        for (const [id, record] of known) {
+        for (const id of new Set([...pending.keys(), ...known.keys()])) {
+          const record = known.get(id);
+          if (record === undefined) continue;
           const pendingRow = pending.get(id);
           const { admission, postmark } = record;
           const cancellation = record.status === 'canceled' ? record.seq : undefined;
@@ -1527,17 +1537,29 @@ window.__ModuleLoader__.load({
             : record.status === 'queued' ? 'queued' : undefined;
           const message = status === 'queued' ? pendingRow?.message ?? record.message : record.message;
           const target = status === 'queued' ? pendingRow?.target ?? record.target : record.target;
+          const content = message.content.map(block => block.type === 'text' ? block.text : undefined);
+          const parts = content.length > 0 && content.every(part => typeof part === 'string') ? content : undefined;
           const requestId = message.source.rpcId;
           if (requestId !== undefined) acceptedEchoes.delete(requestId);
           if ((status === 'queued' || status === 'claimed') && !observed.has(id)) observed.set(id, now);
-          const mutable = !subagent || subagent.address.mode === 'continuable';
-          const editable = message.content.every(block => block.type === 'text');
-          const actions = status !== 'queued' ? undefined : target === 'next-step' ? '可在聊天中查看待投递插话'
-            : target !== 'next-turn' || !mutable ? '可在 DSH 原生队列中查看'
-            : `DSH 原生队列可${editable ? '编辑、' : ''}撤回${running ? '、改为本轮插话' : ''}`;
+          /** @type {QueueEntry | undefined} */
+          let queue;
+          if (status === 'queued' && pendingRow !== undefined && !subagent) {
+            const { target, index } = pendingRow;
+            const afterSeq = record.revision ?? lastSeq;
+            if (afterSeq !== undefined) {
+              const above = projection?.[target][index - 1];
+              const below = projection?.[target][index + 1];
+              queue = { id, target, index, afterSeq, revision: record.revision,
+                above: above?.source.kind === 'user' ? above.id : undefined,
+                below: below?.source.kind === 'user' ? below.id : undefined,
+                parts,
+              };
+            }
+          }
           if (postmark !== undefined && fold.respondedSteps.has(stepKey(postmark))) confirmedResponses.add(id);
           next.push({
-            id, requestId, target, status, lastStatus, postmark, actions, returned: record.returned, text: preview(message),
+            id, requestId, target, status, lastStatus, postmark, queue, parts, returned: record.returned, text: preview(message),
             admissionTime: admission?.time,
             responseConfirmed: confirmedResponses.has(id),
             observedAt: observed.get(id),
@@ -1559,6 +1581,7 @@ window.__ModuleLoader__.load({
         const updated = {
           letters: next, reconciling: !current || (projectionSeq !== undefined && !synchronized),
           partial: eventSource.getSnapshot().hasMore, action,
+          queueRevision: projection === undefined ? undefined : projectionSeq, pendingOrder: [...pending.keys()],
         };
         if (JSON.stringify(updated) === JSON.stringify(mailbox)) return;
         mailbox = updated;
@@ -1620,6 +1643,10 @@ window.__ModuleLoader__.load({
       publish();
       return {
         getSnapshot: () => mailbox,
+        readCurrent() {
+          if (!disposed) publish();
+          return mailbox;
+        },
         /** @param {() => void} listener */
         subscribe(listener) {
           listeners.add(listener);
@@ -1629,6 +1656,322 @@ window.__ModuleLoader__.load({
           disposed = true;
           cancellationRead?.abort();
           clearMotion();
+          for (const unsubscribe of subscriptions) unsubscribe();
+          listeners.clear();
+        },
+      };
+    }
+
+    /** @param {QueueEntry} original @param {QueueEntry | undefined} current */
+    function sameQueuedText(original, current) {
+      return current !== undefined && original.id === current.id
+        && original.target === current.target && original.index === current.index
+        && (current.revision ?? -1) <= original.afterSeq
+        && JSON.stringify(original.parts) === JSON.stringify(current.parts);
+    }
+
+    const queueResults = {
+      applied: 'DSH 已确认操作。队列顺序以宿主更新为准。',
+      changed: '原条内容或队列位置已变，请核对最新状态。',
+      missing: '原条已离开原队列，请核对最新状态。',
+      unknown: '操作结果待核实，请先查看 DSH 当前队列。',
+      unavailable: '当前宿主或会话权限不允许此操作。',
+      invalid: 'DSH 拒绝了这次操作。',
+    };
+
+    const mergeFallback = {
+      queues: '所选原信分布在不同队列，可逐条核对与处理。',
+      span: '所选原信之间有其他消息，可逐条核对与处理。',
+      unsupported: '当前宿主无法一次替换所选原信，可逐条核对与处理。',
+      snapshot: '宿主未能核实所选原信的队列记录，本次未合并。请查看每封原信的最新状态，再逐条处理。',
+    };
+
+    /**
+     * @param {Letter | undefined} letter
+     * @returns {MergeSelection | undefined}
+     */
+    function mergeSelection(letter) {
+      const queue = letter?.queue;
+      return queue?.parts === undefined ? undefined : { ...queue, parts: queue.parts };
+    }
+
+    /**
+     * @param {import('./dsh-contract').SessionBinding} binding
+     * @param {ClientContext} ctx
+     * @param {ReturnType<typeof observeLetters>} letters
+     */
+    function manageLetters({ session }, ctx, letters) {
+      const { sessionId } = session;
+      const storageKey = 'whale-express:queue-drafts:' + sessionId;
+      /** @type {{ draft?: QueueDraft, merge?: MergeDraft }} */
+      let saved = {};
+      try {
+        const stored = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');
+        if (stored?.draft?.original && typeof stored.draft.text === 'string') saved.draft = stored.draft;
+        if (Array.isArray(stored?.merge?.originals) && Array.isArray(stored.merge.selections)
+          && typeof stored.merge.text === 'string') saved.merge = stored.merge;
+      } catch {
+        // Storage may be unavailable. A merge is dispatched only after saving its permit.
+      }
+      const lifetime = new AbortController();
+      /** @type {Set<() => void>} */
+      const listeners = new Set();
+      /** @type {{ access: 'checking' | 'unavailable' | 'ready', reorder: boolean, busy: boolean, draft?: QueueDraft, selected: readonly string[], merge?: MergeDraft, notice: string }} */
+      let state = { access: 'checking', reorder: false, busy: false, draft: saved.draft,
+        selected: [], merge: saved.merge, notice: '' };
+      let active = false;
+      let probeId = 0;
+
+      /** @param {Partial<typeof state>} changes @param {boolean} [requireSaved] */
+      function publish(changes, requireSaved = false) {
+        if (lifetime.signal.aborted) return false;
+        const next = { ...state, ...changes };
+        if (next.draft !== state.draft || next.merge !== state.merge) {
+          try {
+            if (next.draft === undefined && next.merge === undefined) sessionStorage.removeItem(storageKey);
+            else sessionStorage.setItem(storageKey, JSON.stringify({ draft: next.draft, merge: next.merge }));
+          } catch {
+            if (requireSaved) return false;
+            next.notice = '浏览器无法保存草稿，当前页面仍保留内容。';
+          }
+        }
+        state = next;
+        for (const listener of listeners) listener();
+        return true;
+      }
+
+      /** @param {import('./dsh-contract').QueueRequest} request */
+      async function call(request) {
+        try {
+          const result = await ctx.connection.rpc.call('/whale-express', 'queue', request,
+            AbortSignal.any([lifetime.signal, AbortSignal.timeout(8000)]));
+          if (result.ok && result.value !== null && typeof result.value === 'object' && 'kind' in result.value) return result.value;
+        } catch {
+          // A lost acknowledgement leaves the operation uncertain. Do not retry it.
+        }
+        return { kind: 'unknown' };
+      }
+
+      async function probe() {
+        if (!active) return;
+        const id = ++probeId;
+        if (ctx.connection.state.getSnapshot() !== 'connected' || session.getSnapshot().subagent) {
+          publish({ access: 'unavailable', reorder: false });
+          return;
+        }
+        publish({ access: 'checking', reorder: false });
+        const result = await call({ sessionId, kind: 'capabilities' });
+        if (active && id === probeId) {
+          publish(result.kind === 'capabilities' && 'edit' in result && result.edit === true
+            ? { access: 'ready', reorder: 'reorder' in result && result.reorder === true }
+            : { access: 'unavailable', reorder: false });
+        }
+      }
+
+      /** @param {string} id */
+      const current = id => letters.getSnapshot().letters.find(letter => letter.id === id)?.queue;
+
+      /** @param {readonly string[]} ids */
+      function selectedNow(ids) {
+        const selected = new Set(ids);
+        // Mailbox order follows the host inbox: next step first, then next turn.
+        return letters.getSnapshot().letters.flatMap(letter => {
+          const entry = selected.has(letter.id) ? mergeSelection(letter) : undefined;
+          return entry === undefined ? [] : [entry];
+        });
+      }
+
+      function ready() {
+        return active && !state.busy && state.access === 'ready' && letters.getSnapshot().queueRevision !== undefined
+          && session.getSnapshot().openState === 'open'
+          && ctx.connection.state.getSnapshot() === 'connected';
+      }
+
+      async function confirmMerge() {
+        const { merge } = state;
+        if (!ready() || !merge || merge.outcome !== 'review') return;
+        if (!nonEmpty(merge.text)) {
+          publish({ merge: { ...merge, note: '整理草稿不能全为空白。' } });
+          return;
+        }
+        publish({ busy: true, notice: '' });
+        const prepared = await call({ sessionId, kind: 'prepare-merge', selections: merge.selections, text: merge.text });
+        if (prepared.kind !== 'merge-ready' || !('permit' in prepared) || typeof prepared.permit !== 'string'
+          || !('afterSeq' in prepared) || typeof prepared.afterSeq !== 'number'
+          || !('spanVerified' in prepared) || typeof prepared.spanVerified !== 'boolean') {
+          publish({ busy: false, notice: '无法开始合并，草稿已保留。' });
+          return;
+        }
+        const attempt = { permit: prepared.permit, afterSeq: prepared.afterSeq, spanVerified: prepared.spanVerified };
+        const pending = /** @type {MergeDraft} */ ({ ...merge, attempt, outcome: 'unknown', note: undefined });
+        if (!publish({ merge: pending }, true)) {
+          publish({ busy: false, notice: '浏览器无法保存核对记录，本次未提交。' });
+          return;
+        }
+        finishMerge(pending, await call({ sessionId, kind: 'merge', permit: attempt.permit }));
+      }
+
+      /** @param {MergeDraft} merge @param {Awaited<ReturnType<typeof call>>} result */
+      function finishMerge(merge, result) {
+        if (state.merge !== merge) return;
+        if (result.kind === 'merge-applied') {
+          publish({ busy: false, merge: { ...merge, attempt: undefined, outcome: 'applied', note: 'DSH 已确认合并，结果保留在第一封原信的位置。' } });
+        } else if (result.kind === 'merge-conflict' && 'conflicts' in result && Array.isArray(result.conflicts)) {
+          publish({ busy: false, merge: { ...merge, attempt: undefined, outcome: 'conflict', conflicts: result.conflicts,
+            note: '队列已变化，本次未合并。请核对每封原信的最新状态，整理草稿已保留。' } });
+        } else if (result.kind === 'merge-manual' && 'reason' in result
+          && typeof result.reason === 'string' && Object.hasOwn(mergeFallback, result.reason)) {
+          const reason = /** @type {keyof typeof mergeFallback} */ (result.reason);
+          publish({ busy: false, merge: { ...merge, attempt: undefined, outcome: 'manual', note: mergeFallback[reason] } });
+        } else if (result.kind === 'merge-not-applied') {
+          publish({ busy: false, merge: { ...merge, attempt: undefined, outcome: 'manual',
+            note: 'DSH 已核对原提交，本次未合并。请逐条核对后手动处理。' } });
+        } else {
+          publish({ busy: false, merge: { ...merge, outcome: 'unknown',
+            note: '合并结果待核实。请先核对每条原信和整理草稿。' } });
+        }
+      }
+
+      /** @param {string} id @param {string} notice */
+      function manualResult(id, notice) {
+        const { merge } = state;
+        if (merge?.outcome !== 'manual' || !merge.originals.some(original => original.id === id)) return merge;
+        return { ...merge, manualResults: { ...merge.manualResults, [id]: notice } };
+      }
+
+      function reconcileDraft() {
+        const { draft, busy } = state;
+        if (draft && !busy && !draft.blocked && !letters.getSnapshot().reconciling && !sameQueuedText(draft.original, current(draft.original.id))) {
+          publish({ draft: { ...draft, blocked: true }, notice: '原条已有变化，当前草稿已保留。' });
+        }
+      }
+
+      /** @param {QueueEntry} original @param {QueueAction} action */
+      async function mutate(original, action) {
+        if (state.busy || state.access !== 'ready' || ctx.connection.state.getSnapshot() !== 'connected') return;
+        if (!sameQueuedText(original, current(original.id))) {
+          publish({ notice: queueResults.changed, merge: manualResult(original.id, queueResults.changed) });
+          reconcileDraft();
+          return;
+        }
+        publish({ busy: true, notice: '' });
+        const result = await call({ sessionId, kind: 'mutate', selection: original, action });
+        const key = result.kind;
+        const notice = typeof key === 'string' && Object.hasOwn(queueResults, key)
+          ? queueResults[/** @type {keyof typeof queueResults} */ (key)] : queueResults.unknown;
+        const draft = state.draft;
+        publish({ busy: false, notice, merge: manualResult(original.id, notice),
+          draft: action.kind !== 'edit' || draft === undefined ? draft
+          : key === 'applied' ? undefined : { ...draft, blocked: true } });
+      }
+
+      const subscriptions = [letters.subscribe(reconcileDraft), ctx.connection.state.subscribe(probe)];
+      let running = session.getSnapshot().running;
+      subscriptions.push(session.subscribe(() => {
+        const nextRunning = session.getSnapshot().running;
+        if (running === nextRunning) return;
+        running = nextRunning;
+        void probe();
+      }));
+      reconcileDraft();
+      return {
+        getSnapshot: () => state,
+        /** @param {() => void} listener */
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+        activate() {
+          active = true;
+          void probe();
+          return () => { active = false; };
+        },
+        /** @param {string} id */
+        toggleSelection(id) {
+          if (!ready() || state.draft || state.merge) return;
+          const selected = state.selected.includes(id) ? state.selected.filter(item => item !== id)
+            : current(id)?.parts === undefined ? state.selected : [...state.selected, id];
+          if (selected !== state.selected) publish({ selected });
+        },
+        startMerge() {
+          if (!ready() || state.draft || state.merge) return;
+          const originals = selectedNow(state.selected);
+          if (originals.length < 2) return;
+          publish({ selected: [], notice: '', merge: { originals, selections: originals,
+            text: originals.map(original => original.parts.join('\n')).join('\n\n'), outcome: 'review' } });
+        },
+        /** @param {string} text */
+        writeMerge(text) {
+          const { merge } = state;
+          if (merge && !state.busy && merge.outcome !== 'applied' && merge.outcome !== 'unknown') publish({ merge: { ...merge, text } });
+        },
+        confirmMerge,
+        reviewMerge() {
+          const { merge } = state;
+          if (!ready() || !merge || merge.outcome !== 'conflict') return;
+          const selections = selectedNow(merge.originals.map(original => original.id));
+          publish({ merge: { ...merge, selections, conflicts: undefined,
+            outcome: selections.length < 2 ? 'manual' : 'review',
+            note: selections.length < 2 ? '仍待处理的纯文本不足两条，可核对后逐条处理。'
+              : '已按当前队列重新选入待发纯文本。草稿仍保留，请核对已领取或改动的内容后再确认。' } });
+        },
+        async reconcileMerge() {
+          const { merge } = state;
+          if (!ready() || merge?.outcome !== 'unknown' || merge.attempt === undefined) return;
+          publish({ busy: true });
+          finishMerge(merge, await call({ kind: 'merge-status', sessionId, ...merge.attempt,
+            selections: merge.selections, text: merge.text }));
+        },
+        async copyMerge() {
+          const { merge } = state;
+          if (!ready() || !merge || merge.outcome !== 'manual' || !nonEmpty(merge.text)) return;
+          let notice;
+          try {
+            await navigator.clipboard.writeText(merge.text);
+            notice = '已复制整理草稿。';
+          } catch {
+            notice = '请在整理草稿中手动选中文字并复制。';
+          }
+          if (state.merge === merge) publish({ notice });
+        },
+        closeMerge() {
+          if (!state.busy && !state.draft && state.merge?.outcome !== 'unknown') publish({ merge: undefined, notice: '' });
+        },
+        /** @param {QueueEntry} original */
+        edit(original) {
+          if (!original.parts || state.draft || state.busy || state.access !== 'ready'
+            || (state.merge && state.merge.outcome !== 'manual')) return;
+          publish({ draft: { original, text: original.parts.join('\n') }, notice: '' });
+          reconcileDraft();
+        },
+        /** @param {string} text */
+        write(text) {
+          if (state.draft && !state.busy) publish({ draft: { ...state.draft, text } });
+        },
+        discard() {
+          if (!state.busy) publish({ draft: undefined, notice: '' });
+        },
+        review() {
+          const { draft, busy } = state;
+          if (!draft?.blocked || busy) return;
+          const original = current(draft.original.id);
+          if (original?.parts) publish({ draft: { original, text: draft.text }, notice: '' });
+        },
+        save() {
+          const { draft } = state;
+          if (draft === undefined || draft.blocked) return;
+          if (!nonEmpty(draft.text)) {
+            publish({ notice: '待发内容不能全为空白。' });
+          } else {
+            void mutate(draft.original, { kind: 'edit', text: draft.text });
+          }
+        },
+        /** @param {QueueEntry} original @param {Exclude<QueueAction, { kind: 'edit' }>} action */
+        change(original, action) {
+          if (!state.draft && (!state.merge || state.merge.outcome === 'manual')) void mutate(original, action);
+        },
+        dispose() {
+          lifetime.abort();
           for (const unsubscribe of subscriptions) unsubscribe();
           listeners.clear();
         },
@@ -2060,6 +2403,8 @@ window.__ModuleLoader__.load({
     }
 
     const lastLetterStatus = { accepted: 'DSH 已接收', queued: '仍在排队', claimed: '已领取' };
+    /** @param {InboxTarget} target */
+    const queueLabel = target => target === 'next-step' ? '本轮下一步' : '下一轮';
 
     /** @param {StepLocation} location */
     const stepLabel = ({ turn, step }) => `第 ${turn} 轮第 ${step} 步`;
@@ -2084,9 +2429,21 @@ window.__ModuleLoader__.load({
       return groups;
     }
 
-    /** @param {Letter} letter @param {number} now */
-    function renderLetter(letter, now, { expanded = false, stamp = true } = {}) {
-      const { id, target, text, status, lastStatus, returned, admissionTime, postmark, responseConfirmed, observedAt, waitMs, requestId, actions } = letter;
+    /** @typedef {ReturnType<typeof manageLetters>} QueueManagement */
+    /** @typedef {ReturnType<QueueManagement['getSnapshot']>} QueueManagementState */
+
+    /** @param {string} label @param {() => void} onClick @param {boolean} [disabled] */
+    function queueButton(label, onClick, disabled = false) {
+      return createElement('button', {
+        type: 'button', onClick, disabled,
+        style: { color: 'inherit', padding: '0.1rem 0.45rem', borderRadius: '0.35rem',
+          border: '1px solid color-mix(in srgb, currentColor 25%, transparent)', opacity: disabled ? 0.55 : 1 },
+      }, label);
+    }
+
+    /** @param {Letter} letter @param {number} now @param {{ expanded?: boolean, stamp?: boolean, actions?: unknown }} [options] */
+    function renderLetter(letter, now, { expanded = false, stamp = true, actions = null } = {}) {
+      const { id, target, text, status, lastStatus, returned, admissionTime, postmark, responseConfirmed, observedAt, waitMs, requestId } = letter;
       const active = status === 'queued' || status === 'claimed';
       const wait = waitMs !== undefined ? `入队至写入 ${waitMs} ms`
         : active && observedAt !== undefined ? `距本页首次观察约 ${Math.floor(Math.max(0, now - observedAt) / 1000)} 秒` : '等待时间未知';
@@ -2111,15 +2468,137 @@ window.__ModuleLoader__.load({
           ? ` · 首次入队 ${new Date(admissionTime).toLocaleTimeString()}` : null,
         lastStatus === undefined ? null : ` · 最后确认：${lastLetterStatus[lastStatus]}`),
       postmark === undefined ? null : createElement('div', null, responseConfirmed ? '该步模型服务已响应' : '该步模型回音待确认'),
-      actions === undefined ? null : createElement('div', null, actions));
+      actions);
     }
 
-    /** @param {Mailbox & { selected?: Letter, closeLetter: () => void, detailId: string }} props */
-    function LetterList({ letters, reconciling, partial, selected, closeLetter, detailId }) {
+    /** @param {Letter} letter @param {QueueManagement} management @param {QueueManagementState} controls */
+    function renderQueueActions({ id, queue }, management, controls) {
+      const selecting = controls.merge === undefined;
+      const locked = controls.busy || controls.draft !== undefined || (!selecting && controls.merge?.outcome !== 'manual');
+      return queue === undefined || controls.access !== 'ready' ? null : createElement('div', {
+        style: { display: 'flex', alignItems: 'baseline', gap: '0.35rem', flexWrap: 'wrap', marginBlock: '0.2rem' },
+      }, selecting && queue.parts !== undefined ? createElement('label', {
+        style: { display: 'inline-flex', alignItems: 'center', gap: '0.25rem' },
+      }, createElement('input', {
+        type: 'checkbox', checked: controls.selected.includes(id), disabled: locked,
+        onChange: () => management.toggleSelection(id),
+      }), '选入整理') : null,
+      queue.parts === undefined ? '含附件或其他非文本内容，已保留原条' : queueButton('编辑', () => management.edit(queue), locked),
+      queue.parts === undefined ? null : queueButton('撤回', () => management.change(queue, { kind: 'remove' }), locked),
+      controls.reorder && queue.above !== undefined ? queueButton('上移', () => management.change(queue, { kind: 'move', direction: 'above' }), locked) : null,
+      controls.reorder && queue.below !== undefined ? queueButton('下移', () => management.change(queue, { kind: 'move', direction: 'below' }), locked) : null);
+    }
+
+    /** @param {{ letters: Letter[], management: QueueManagement, controls: QueueManagementState }} props */
+    function QueueEditor({ letters, management, controls }) {
+      const { draft, busy, access } = controls;
+      if (draft === undefined) return null;
+      const latest = letters.find(letter => letter.id === draft.original.id);
+      const changed = draft.blocked || !sameQueuedText(draft.original, latest?.queue);
+      const columns = { display: 'grid', gap: '0.5rem', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 11rem), 1fr))' };
+      const preserve = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0, maxHeight: '4rem', overflowY: 'auto' };
+      return createElement('section', { 'aria-label': '待发消息编辑', style: { marginBlock: '0.4rem', display: 'grid', gap: '0.35rem' } },
+        createElement('div', { style: columns },
+          createElement('div', null, createElement('strong', null, `原文 · ${queueLabel(draft.original.target)}`),
+            createElement('p', { style: preserve }, draft.original.parts?.join('\n'))),
+          createElement('div', null, createElement('strong', null, '最新状态'),
+            createElement('p', { style: preserve }, latest === undefined ? letterStatus.unknown : letterStatus[latest.status],
+              latest?.target === undefined ? '' : ` · ${queueLabel(latest.target)}`),
+            changed && latest?.queue?.parts ? createElement('p', { style: preserve }, latest.queue.parts.join('\n')) : null),
+          createElement('label', null, createElement('strong', null, '编辑草稿'), createElement('textarea', {
+            'aria-label': '编辑草稿', rows: 3, value: draft.text, readOnly: busy,
+            style: { display: 'block', width: '100%', resize: 'vertical', background: 'transparent', color: 'inherit',
+              border: '1px solid color-mix(in srgb, currentColor 35%, transparent)', borderRadius: '0.35rem', padding: '0.25rem' },
+            onChange(/** @type {{ currentTarget: HTMLTextAreaElement }} */ event) { management.write(event.currentTarget.value); },
+          }))),
+        createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '0.4rem' } },
+          queueButton('保存编辑', management.save, changed || busy || access !== 'ready'),
+          changed && latest?.queue?.parts ? queueButton('以最新原条继续', management.review, busy || access !== 'ready') : null,
+          queueButton('放弃草稿', management.discard, busy)));
+    }
+
+    const conflictLabel = {
+      missing: '已离开原队列', target: '已转入其他队列', position: '队列位置已变化',
+      content: '内容已变化', revision: '队列记录已变化',
+    };
+
+    /** @param {MergeSelection} original @param {Letter | undefined} latest */
+    function mergeRowChange(original, latest) {
+      const queue = latest?.queue;
+      if (queue === undefined) {
+        const status = latest?.status;
+        return status === 'claimed' || status === 'delivered' || status === 'canceled' ? conflictLabel.missing : '';
+      }
+      if (queue.target !== original.target) return conflictLabel.target;
+      if (JSON.stringify(queue.parts) !== JSON.stringify(original.parts)) return conflictLabel.content;
+      if (queue.index !== original.index) return conflictLabel.position;
+      return sameQueuedText(original, queue) ? '' : conflictLabel.revision;
+    }
+
+    /** @param {{ letters: Letter[], management: QueueManagement, controls: QueueManagementState }} props */
+    function MergeEditor({ letters, management, controls }) {
+      const { merge, busy, access, draft } = controls;
+      if (merge === undefined) return null;
+      const byId = new Map(letters.map(letter => [letter.id, letter]));
+      const conflicts = new Map(merge.conflicts?.map(conflict => [conflict.id, conflict]));
+      const included = new Set(merge.selections.map(selection => selection.id));
+      const applied = merge.outcome === 'applied';
+      const columns = { display: 'grid', gap: '0.6rem', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 11rem), 1fr))' };
+      const preserve = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0 };
+      return createElement('section', { 'aria-label': '整理待发消息', 'data-whale-merge-outcome': merge.outcome, style: { marginBlock: '0.4rem', display: 'grid', gap: '0.45rem' } },
+        createElement('div', { style: columns },
+          createElement('div', null, createElement('strong', null, '原文与最新状态'),
+            createElement('ol', { style: { marginBlock: '0.2rem', paddingInlineStart: '1.25rem', maxHeight: '10rem', overflowY: 'auto' } },
+              ...merge.originals.map(original => {
+                const latest = byId.get(original.id);
+                const conflict = conflicts.get(original.id);
+                const change = mergeRowChange(original, latest);
+                const previousReason = conflict === undefined ? '' : conflictLabel[conflict.kind];
+                const position = latest?.queue === undefined ? '' : ' · ' + (latest.queue.index + 1) + ' 位';
+                const currentText = latest?.parts?.join('\n') ?? latest?.text;
+                const originalText = original.parts.join('\n');
+                return createElement('li', { key: original.id, 'data-whale-merge-original': original.id, style: { paddingBlock: '0.2rem' } },
+                  createElement('div', null, queueLabel(original.target), ' · ', original.index + 1, ' 位'),
+                  createElement('p', { style: preserve }, originalText),
+                  createElement('div', null, '当前 · ', letterStatus[latest?.status ?? 'unknown'],
+                    latest?.target === undefined ? '' : ' · ' + queueLabel(latest.target), position),
+                  change && (!applied || change !== conflictLabel.missing) ? createElement('div', null, change) : null,
+                  previousReason && previousReason !== change ? createElement('div', null, '上次确认时 · ', previousReason) : null,
+                  currentText !== undefined && currentText !== originalText
+                    ? createElement('p', { style: preserve }, '当前原信 ', currentText) : null,
+                  included.has(original.id) ? null : createElement('div', null, '未选入本次确认'),
+                  applied && included.has(original.id) ? createElement('div', null,
+                    original.id === merge.selections[0]?.id ? '此处保留合并后的待发消息' : '已合入整理稿，原条已撤回') : null,
+                  merge.manualResults?.[original.id] ? createElement('div', null, merge.manualResults[original.id]) : null);
+              }))),
+          createElement('label', null, createElement('strong', null, '整理草稿'), createElement('textarea', {
+            'aria-label': '整理草稿', rows: 5, value: merge.text, readOnly: busy || applied || merge.outcome === 'unknown',
+            style: { display: 'block', width: '100%', resize: 'vertical', background: 'transparent', color: 'inherit',
+              border: '1px solid color-mix(in srgb, currentColor 35%, transparent)', borderRadius: '0.35rem', padding: '0.25rem' },
+            onChange(/** @type {{ currentTarget: HTMLTextAreaElement }} */ event) { management.writeMerge(event.currentTarget.value); },
+          }))),
+        createElement('div', { role: 'status' }, busy && merge.outcome === 'unknown' ? '正在核对宿主队列。'
+          : merge.note ?? (merge.outcome === 'unknown' ? '合并结果待核实。请先核对当前原信。' : '')),
+        merge.outcome === 'manual' ? createElement('p', { style: { margin: 0 } },
+          '可用下方队列中的编辑和撤回逐条处理。核对原信去向后，可复制草稿并在 DSH 输入框按需发送。') : null,
+        createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '0.35rem' } },
+          (merge.outcome === 'review' || merge.outcome === 'conflict' || (busy && merge.outcome === 'unknown'))
+            ? queueButton('确认合并', management.confirmMerge, merge.outcome !== 'review' || busy || access !== 'ready') : null,
+          merge.outcome === 'conflict' ? queueButton('以当前队列重新核对', management.reviewMerge, busy || access !== 'ready') : null,
+          merge.outcome === 'unknown' && !busy ? queueButton('向 DSH 核对原合并', management.reconcileMerge, access !== 'ready' || merge.attempt === undefined) : null,
+          merge.outcome === 'manual' ? queueButton('复制整理稿', management.copyMerge, busy || access !== 'ready' || !nonEmpty(merge.text)) : null,
+          queueButton(applied ? '完成核对' : '放弃整理草稿', management.closeMerge, busy || draft !== undefined || merge.outcome === 'unknown')));
+    }
+
+    /** @param {Mailbox & { selected?: Letter, closeLetter: () => void, detailId: string, management: QueueManagement }} props */
+    function LetterList({ letters, reconciling, queueRevision, partial, selected, closeLetter, detailId, management }) {
       const [open, setOpen] = useState(() => false);
       const [now, setNow] = useState(() => performance.now());
+      const queueControls = useSyncExternalStore(management.subscribe, management.getSnapshot);
+      const controls = queueRevision === undefined ? { ...queueControls, access: /** @type {const} */ ('checking') } : queueControls;
+      useEffect(() => open ? management.activate() : undefined, [open, management]);
       /** @param {Letter} letter */
-      const renderRow = letter => renderLetter(letter, now, { stamp: open || letter.id !== selected?.id });
+      const renderRow = letter => renderLetter(letter, now, { stamp: open || letter.id !== selected?.id, actions: renderQueueActions(letter, management, controls) });
       const ticking = selected?.status === 'queued' || selected?.status === 'claimed'
         || (open && letters.some(({ status }) => status === 'queued' || status === 'claimed'));
       useEffect(() => {
@@ -2128,6 +2607,14 @@ window.__ModuleLoader__.load({
         const timer = setInterval(() => setNow(performance.now()), 1000);
         return () => clearInterval(timer);
       }, [ticking]);
+      const selectedCount = letters.filter(letter => controls.selected.includes(letter.id) && letter.queue?.parts !== undefined).length;
+      let availability;
+      if (letters.some(letter => letter.status === 'queued')) {
+        if (controls.access === 'checking') availability = '正在核对队列操作权限。';
+        else if (controls.access === 'unavailable' || !letters.some(letter => letter.queue)) {
+          availability = '当前宿主或会话权限未提供可确认的队列操作。';
+        } else if (!controls.reorder) availability = '当前宿主未提供调整顺序能力。';
+      }
       return createElement('div', null, selected === undefined ? null : createElement('section', {
         id: detailId, className: 'whale-express-open-letter', 'aria-label': '瓶中信件',
       }, createElement('button', {
@@ -2141,6 +2628,12 @@ window.__ModuleLoader__.load({
         },
       }, `消息追踪与送达回执（${letters.length}）${reconciling ? ' · 正在核对会话记录' : ''}`),
       partial ? createElement('div', null, '会话历史未全部加载，部分消息状态待核实。') : null,
+      availability ? createElement('p', { style: { marginBlock: '0.3rem' } }, availability) : null,
+      controls.notice ? createElement('div', { role: 'status' }, controls.notice) : null,
+      createElement(QueueEditor, { letters, management, controls }),
+      createElement(MergeEditor, { letters, management, controls }),
+      selectedCount > 0 ? queueButton('整理所选消息', management.startMerge,
+        selectedCount < 2 || controls.busy || controls.draft !== undefined || controls.access !== 'ready') : null,
       createElement('ol', { style: { maxHeight: '11rem', overflowY: 'auto', margin: '0.35rem 0', paddingInlineStart: '1.6rem' } },
         ...groupLetters(letters).map(group => {
           const [first] = group;
@@ -2954,8 +3447,424 @@ window.__ModuleLoader__.load({
       return createElement('time', { className: 'whale-express-time', dateTime: `PT${seconds}S` }, `已等待 ${seconds} 秒`);
     }
 
-    /** @param {{ receipts?: ReturnType<typeof observeReceipts>, letters?: ReturnType<typeof observeLetters>, growth: ReturnType<typeof createGrowthStore>, sceneId?: number, sessionId?: string, events?: Events }} props */
-    function ReceiptDock({ receipts, letters, growth, sceneId, sessionId, events }) {
+    /** @typedef {import('./dsh-contract').SessionBinding} SessionBinding */
+    /** @typedef {{ turn: number, startSeq: number, deadline: number, received?: boolean, outcome?: string }} StopRequest */
+    /** @typedef {{ mode: 'urgent' | 'queue', accepted?: boolean, canceled?: boolean, postmark?: StepLocation }} UrgentSubmission */
+    /** @typedef {{ id: string, text: string, submission: UrgentSubmission }} PriorUrgentDraft */
+    /** @typedef {{ id: string, text: string, oldIds: string[], stop?: StopRequest, submission?: UrgentSubmission, previous?: PriorUrgentDraft[] }} UrgentDraft */
+    /** @typedef {{ sessionId: string, binding: SessionBinding, connection: ClientContext['connection'] }} UrgentSession */
+
+    const urgentStopTimeout = 10_000;
+
+    /** @param {ReturnType<SessionBinding['eventSource']['getSnapshot']>['entries']} entries */
+    function activeTurn(entries) {
+      const event = entries.findLast(entry => entry.type === 'event'
+        && (entry.event.type === 'turn/start' || entry.event.type === 'turn/end'))?.event;
+      if (event?.type === 'turn/start' && event.data.turn !== undefined) {
+        return { turn: event.data.turn, startSeq: event.seq };
+      }
+    }
+
+    /** @param {StopRequest | undefined} request @param {boolean} running @param {boolean} ready @param {boolean} timedOut */
+    function foregroundLabel(request, running, ready, timedOut) {
+      if (request?.outcome === 'aborted') return 'DSH 已确认该轮前台任务停止。';
+      if (request?.outcome !== undefined) return 'DSH 已确认该轮前台任务结束。';
+      if (request === undefined) return !ready ? '前台状态待核实。' : running ? '前台任务正在运行。' : '当前无运行中的前台任务。';
+      if (timedOut) return '等待前台停止超时，前台尚未确认停止。';
+      if (request.received) return 'DSH 已受理停止请求，等待前台停止。';
+      return request.received === false ? '停止请求结果待核实。' : '正在请求停止前台任务。';
+    }
+
+    /** @param {string} sessionId */
+    const urgentStorageKey = sessionId => 'whale-express:urgent:' + sessionId;
+
+    /** @param {string} sessionId @returns {UrgentDraft | undefined} */
+    function loadUrgentDraft(sessionId) {
+      try {
+        const raw = sessionStorage.getItem(urgentStorageKey(sessionId));
+        if (raw === null) return undefined;
+        const draft = JSON.parse(raw);
+        if (typeof draft.id === 'string' && typeof draft.text === 'string'
+          && Array.isArray(draft.oldIds) && draft.oldIds.every(/** @param {unknown} id */ id => typeof id === 'string')) {
+          if (Array.isArray(draft.previous)) {
+            draft.previous = draft.previous.filter(/** @param {PriorUrgentDraft | null} entry */ entry => entry !== null
+              && typeof entry.id === 'string' && typeof entry.text === 'string'
+              && (entry.submission?.mode === 'urgent' || entry.submission?.mode === 'queue'));
+          } else {
+            delete draft.previous;
+          }
+          return draft;
+        }
+      } catch {
+        // A browser storage failure cannot silently create a new submission for an old draft.
+      }
+      return undefined;
+    }
+
+    /** @param {string} sessionId @param {UrgentDraft} draft */
+    function storeUrgentDraft(sessionId, draft) {
+      sessionStorage.setItem(urgentStorageKey(sessionId), JSON.stringify(draft));
+    }
+
+    /** @param {Letter} letter */
+    const letterIdentity = letter => letter.requestId ?? letter.id;
+
+    /** @template T @param {import('./dsh-contract').Observable<T>} source */
+    function useBoundSnapshot(source) {
+      const observe = useMemo(() => ({
+        subscribe: source.subscribe.bind(source),
+        getSnapshot: source.getSnapshot.bind(source),
+      }), [source]);
+      return useSyncExternalStore(observe.subscribe, observe.getSnapshot);
+    }
+
+    /** @param {UrgentSubmission | undefined} submission @param {Letter | undefined} letter @param {boolean} reconciling */
+    function urgentDeliveryLabel(submission, letter, reconciling) {
+      if (submission === undefined) return '紧急稿待确认。';
+      const postmark = submission.postmark ?? letter?.postmark;
+      if (postmark !== undefined) return '新信已写入' + stepLabel(postmark) + '。';
+      if (submission.canceled || letter?.status === 'canceled') return '新信已从队列撤回。';
+      if (!reconciling && letter?.status === 'claimed') return '新信已领取，等待写入。';
+      if (!reconciling && letter?.status === 'queued') return '新信已进入下一轮队列。';
+      if (submission.accepted || letter?.status === 'accepted') return 'DSH 已接收新信，当前去向待核实。';
+      return '新信原提交待核实。';
+    }
+
+    /** @param {UrgentSubmission} submission @param {Letter | undefined} letter */
+    function reconcileUrgentSubmission(submission, letter) {
+      if (letter === undefined || submission.postmark !== undefined || submission.canceled) return submission;
+      if (letter.postmark !== undefined) {
+        const { turn, step } = letter.postmark;
+        return { ...submission, accepted: true, postmark: { turn, step } };
+      }
+      if (letter.status === 'canceled') return { ...submission, accepted: true, canceled: true };
+      if (!submission.accepted && (letter.status !== 'unknown' || letter.lastStatus !== undefined)) {
+        return { ...submission, accepted: true };
+      }
+      return submission;
+    }
+
+    /** @param {Mailbox} mailbox */
+    function pendingLetterIds(mailbox) {
+      return mailbox.letters.filter(letter => letter.status === 'queued' || letter.status === 'claimed'
+        || letter.status === 'accepted' || letter.lastStatus !== undefined).map(letterIdentity);
+    }
+
+    /** @param {Mailbox} mailbox @param {UrgentDraft | undefined} draft @param {string[]} currentIds */
+    function urgentReviewRows(mailbox, draft, currentIds) {
+      const byId = new Map(mailbox.letters.map(letter => [letterIdentity(letter), letter]));
+      const oldIds = new Set(draft?.oldIds ?? []);
+      if (draft?.submission === undefined) for (const id of currentIds) oldIds.add(id);
+      const byMessageId = new Map(mailbox.letters.map(letter => [letter.id, letterIdentity(letter)]));
+      const orderedIds = [...new Set([
+        ...mailbox.pendingOrder.map(id => byMessageId.get(id) ?? id).filter(id => oldIds.has(id)),
+        ...oldIds,
+      ])];
+      return orderedIds.map(id => {
+        const letter = byId.get(id);
+        const destination = letter?.target === 'next-step' ? '本轮下一步 · ' : letter?.target === 'next-turn' ? '下一轮 · ' : '';
+        const status = letter?.postmark === undefined ? letterStatus[letter?.status ?? 'unknown'] : '已写入' + stepLabel(letter.postmark);
+        return { id, text: letter?.text ?? '旧消息', destination, status };
+      });
+    }
+
+    /** @param {Mailbox} mailbox @param {ReturnType<typeof urgentReviewRows>} rows
+     * @param {boolean} running @param {ReturnType<typeof activeTurn>} foreground @param {StopRequest | undefined} stop */
+    function urgentReviewStamp(mailbox, rows, running, foreground, stop) {
+      return JSON.stringify([mailbox.queueRevision, rows, running, foreground?.startSeq, stop?.startSeq, stop?.outcome]);
+    }
+
+    /** @param {UrgentSession & { mailbox: Mailbox, letters: ReturnType<typeof observeLetters> }} props */
+    function UrgentDelivery({ sessionId, binding, connection, mailbox, letters }) {
+      const snapshot = useBoundSnapshot(binding.session);
+      const events = useBoundSnapshot(binding.eventSource);
+      const ready = !mailbox.reconciling && snapshot.openState === 'open';
+      const foreground = snapshot.running ? activeTurn(events.entries) : undefined;
+      const [draft, setDraft] = useState(() => loadUrgentDraft(sessionId));
+      const [reviewed, setReviewed] = useState(() => /** @type {string | null} */ (null));
+      const [needsReview, setNeedsReview] = useState(() => false);
+      const [rejectedReview, setRejectedReview] = useState(() => /** @type {string | null} */ (null));
+      const [asQueue, setAsQueue] = useState(() => false);
+      const [storageUnavailable, setStorageUnavailable] = useState(() => false);
+      const [confirmNewDraft, setConfirmNewDraft] = useState(() => false);
+      const [open, setOpen] = useState(() => draft !== undefined);
+      const [now, setNow] = useState(() => Date.now());
+      const stop = draft?.stop;
+      const newerTurn = stop?.outcome !== undefined && foreground !== undefined && foreground.startSeq > stop.startSeq;
+      const timedOut = stop !== undefined && stop.outcome === undefined && now >= stop.deadline;
+      const draftRef = useRef(draft);
+      const mounted = useRef(false);
+      useEffect(() => {
+        mounted.current = true;
+        /** @param {StorageEvent} event */
+        function refresh(event) {
+          if (event.key !== urgentStorageKey(sessionId)) return;
+          const saved = loadUrgentDraft(sessionId);
+          draftRef.current = saved;
+          setDraft(saved);
+          setReviewed(null);
+          setNeedsReview(true);
+        }
+        window.addEventListener('storage', refresh);
+        return () => {
+          mounted.current = false;
+          window.removeEventListener('storage', refresh);
+        };
+      }, [sessionId]);
+      const currentIds = useMemo(() => pendingLetterIds(mailbox), [mailbox.letters]);
+
+      /** @param {UrgentDraft} next @param {boolean} [requireDurable] */
+      function save(next, requireDurable = false) {
+        let stored = false;
+        try {
+          storeUrgentDraft(sessionId, next);
+          stored = true;
+        } catch {
+          // Keep the draft available in this view, but require durable identity before dispatch.
+        }
+        setStorageUnavailable(!stored);
+        if (stored || !requireDurable) {
+          draftRef.current = next;
+          setDraft(next);
+        }
+        return stored;
+      }
+
+      useEffect(() => {
+        const current = draftRef.current;
+        if (current === undefined || current.submission !== undefined) return;
+        const ids = [...new Set([...current.oldIds, ...currentIds])];
+        if (ids.length > current.oldIds.length) save({ ...current, oldIds: ids });
+      }, [currentIds]);
+
+      useEffect(() => {
+        if (stop === undefined || stop.outcome !== undefined) return;
+        const timer = setTimeout(() => setNow(Date.now()), Math.max(0, stop.deadline - Date.now()));
+        return () => clearTimeout(timer);
+      }, [stop?.deadline, stop?.outcome]);
+
+      useEffect(() => {
+        const current = draftRef.current;
+        const request = current?.stop;
+        if (current === undefined || request === undefined || request.outcome !== undefined || !ready) return;
+        const ending = events.entries.find(({ type, event }) => type === 'event' && event.seq > request.startSeq
+          && event.type === 'turn/end' && event.data.turn === request.turn)?.event;
+        if (ending?.data.reason?.kind !== undefined) {
+          save({ ...current, stop: { ...request, outcome: ending.data.reason.kind } });
+        }
+      }, [events, ready, stop?.startSeq]);
+
+      const byRequestId = new Map(mailbox.letters.map(letter => [letter.requestId, letter]));
+      const submittedLetter = draft?.submission === undefined ? undefined : byRequestId.get(draft.id);
+      useEffect(() => {
+        const current = draftRef.current;
+        if (current === undefined) return;
+        const submission = current.submission === undefined ? undefined
+          : reconcileUrgentSubmission(current.submission, byRequestId.get(current.id));
+        const previous = current.previous?.map(entry => {
+          const settled = reconcileUrgentSubmission(entry.submission, byRequestId.get(entry.id));
+          return settled === entry.submission ? entry : { ...entry, submission: settled };
+        });
+        if (submission !== current.submission || previous?.some((entry, index) => entry !== current.previous?.[index])) {
+          save({ ...current, submission, previous });
+        }
+      }, [mailbox.letters, draft?.id]);
+
+      if (snapshot.subagent || snapshot.removed) return null;
+
+      async function requestStop() {
+        const current = draftRef.current;
+        const currentSnapshot = binding.session.getSnapshot();
+        const turn = activeTurn(binding.eventSource.getSnapshot().entries);
+        if (current === undefined || current.submission !== undefined || foreground === undefined
+          || !ready || letters.readCurrent().reconciling || connection.state.getSnapshot() !== 'connected' || !navigator.onLine
+          || !currentSnapshot.running || turn?.startSeq !== foreground.startSeq
+          || currentSnapshot.openState !== 'open' || currentSnapshot.removed || currentSnapshot.subagent
+          || binding.session.sessionId !== sessionId
+          || (current.stop !== undefined && (current.stop.outcome === undefined || turn.startSeq <= current.stop.startSeq))) return;
+        const request = { ...turn, deadline: Date.now() + urgentStopTimeout };
+        setAsQueue(false);
+        setNow(Date.now());
+        save({ ...current, stop: request });
+        let received = false;
+        try {
+          const result = await binding.session.cancel();
+          received = result.ok && result.value.accepted;
+        } catch {
+          // DSH cancels by session. Only the observed end of the displayed turn settles its status.
+        }
+        const latest = draftRef.current;
+        if (mounted.current && latest?.stop?.startSeq === request.startSeq && latest.stop.deadline === request.deadline) {
+          save({ ...latest, stop: { ...latest.stop, received } });
+        }
+      }
+
+      const reviewRows = urgentReviewRows(mailbox, draft, currentIds);
+      const reviewStamp = urgentReviewStamp(mailbox, reviewRows, snapshot.running, foreground, stop);
+      const reviewCurrent = ready && reviewed === reviewStamp && rejectedReview !== reviewStamp;
+      const mayConvert = newerTurn || (stop !== undefined && stop.outcome === undefined && (timedOut || stop.received === false));
+      const maySend = reviewCurrent && mailbox.queueRevision !== undefined && !storageUnavailable && nonEmpty(draft?.text)
+        && (asQueue ? mayConvert : !snapshot.running && (stop === undefined || stop.outcome !== undefined));
+
+      async function submitUrgent() {
+        const current = draftRef.current;
+        const actual = binding.session.getSnapshot();
+        if (!maySend || current === undefined || current.submission !== undefined || !nonEmpty(current.text)
+          || connection.state.getSnapshot() !== 'connected' || !navigator.onLine || actual.openState !== 'open'
+          || actual.subagent || actual.removed || binding.session.sessionId !== sessionId
+          || (!asQueue && actual.running)) return;
+        const currentMailbox = letters.readCurrent();
+        const currentRows = urgentReviewRows(currentMailbox, current, pendingLetterIds(currentMailbox));
+        const currentTurn = actual.running ? activeTurn(binding.eventSource.getSnapshot().entries) : undefined;
+        if (currentMailbox.reconciling || currentMailbox.queueRevision === undefined
+          || urgentReviewStamp(currentMailbox, currentRows, actual.running, currentTurn, current.stop) !== reviewed) return;
+        const submission = /** @type {UrgentSubmission} */ ({ mode: asQueue ? 'queue' : 'urgent' });
+        // Record intent before invoking DSH. The saved draft id is also the native prompt request id.
+        if (!save({ ...current, submission }, true)) return;
+        try {
+          const result = await connection.rpc.call('/whale-express', 'queue', {
+            kind: 'urgent', sessionId, text: current.text, requestId: current.id, mode: submission.mode,
+            queueRevision: currentMailbox.queueRevision, turnStart: currentTurn?.startSeq ?? null,
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          }, AbortSignal.timeout(8000));
+          const latest = draftRef.current;
+          if (!result.ok || result.value === null || typeof result.value !== 'object' || !('kind' in result.value)) return;
+          const stale = result.value.kind === 'urgent-stale';
+          if (stale || result.value.kind === 'urgent-recheck') {
+            if (mounted.current && latest?.id === current.id) {
+              if (save({ ...latest, submission: undefined }, true)) {
+                setRejectedReview(stale ? reviewed : null);
+                setReviewed(null);
+                setNeedsReview(true);
+              }
+            } else {
+              const stored = loadUrgentDraft(sessionId);
+              if (stored?.id === current.id && stored.submission !== undefined && !stored.submission.accepted) {
+                storeUrgentDraft(sessionId, { ...stored, submission: undefined });
+                window.dispatchEvent(new StorageEvent('storage', { key: urgentStorageKey(sessionId) }));
+              }
+            }
+            return;
+          }
+          if (result.value.kind !== 'urgent-accepted' || !mounted.current || latest === undefined) return;
+          if (latest.id === current.id && latest.submission !== undefined) {
+            save({ ...latest, submission: { ...latest.submission, accepted: true } });
+          } else if (latest.previous?.some(entry => entry.id === current.id)) {
+            const previous = latest.previous.map(entry => entry.id === current.id
+              ? { ...entry, submission: { ...entry.submission, accepted: true } } : entry);
+            save({ ...latest, previous });
+          }
+        } catch {
+          // Loss of the reply is ambiguous. The existing mailbox reconciles the original id.
+        }
+      }
+
+      function startNewDraft() {
+        const current = draftRef.current;
+        const submission = current?.submission;
+        if (current === undefined || submission === undefined) return;
+        const settled = submission.postmark !== undefined || submission.canceled;
+        if (!settled && !confirmNewDraft) return;
+        const previous = settled ? current.previous : [
+          ...current.previous ?? [], { id: current.id, text: current.text, submission },
+        ];
+        if (!save({ id: crypto.randomUUID(), text: '', oldIds: currentIds, previous }, true)) return;
+        setReviewed(null);
+        setAsQueue(false);
+        setConfirmNewDraft(false);
+      }
+
+      const reviewText = reviewed === null && !needsReview ? '查看旧消息队列' : '重新核对旧消息队列';
+      return createElement('details', { 'data-whale-urgent': true, open },
+        createElement('summary', {
+          onClick(/** @type {{ preventDefault(): void }} */ event) {
+            event.preventDefault();
+            setOpen(!open);
+            if (draftRef.current !== undefined) return;
+            save({ id: crypto.randomUUID(), text: '', oldIds: currentIds });
+          },
+        }, '紧急投递'),
+        draft === undefined ? null : createElement('div', { style: { display: 'grid', gap: '0.4rem', paddingBlock: '0.35rem' } },
+          createElement('div', { role: 'status' }, '旧消息仍可能继续执行。停止前台任务不会暂存旧信。'),
+          createElement('div', { role: 'status', 'data-whale-urgent-foreground': true },
+            foregroundLabel(stop, snapshot.running, ready, timedOut)),
+          ready && newerTurn ? createElement('div', { role: 'status' }, '新一轮前台任务正在运行。') : null,
+          stop !== undefined && stop.outcome === undefined && timedOut
+            ? createElement('div', null, '可查看原生会话手动处理当前任务。') : null,
+          createElement('label', null, '紧急稿', createElement('textarea', {
+            value: draft.text, rows: 3, readOnly: draft.submission !== undefined, style: { display: 'block', width: '100%', boxSizing: 'border-box', resize: 'vertical' },
+            onChange(/** @type {{ currentTarget: HTMLTextAreaElement }} */ event) {
+              const current = draftRef.current;
+              const text = event.currentTarget.value;
+              if (current !== undefined && current.submission === undefined && current.text !== text) {
+                // Browser tab duplication can copy the unsent draft. Different text needs a different submission identity.
+                save({ ...current, id: crypto.randomUUID(), text });
+              }
+            },
+          })),
+          createElement('div', { role: 'status', 'data-whale-urgent-delivery': true },
+            draft.submission?.mode === 'queue' ? '普通排队 · ' : '',
+            urgentDeliveryLabel(draft.submission, submittedLetter, mailbox.reconciling)),
+          storageUnavailable ? createElement('div', { role: 'status' }, '浏览器无法保存紧急稿，本页仍保留稿件。') : null,
+          createElement('div', { style: { display: 'flex', gap: '0.4rem', flexWrap: 'wrap' } },
+          (stop === undefined || newerTurn) && draft.submission === undefined ? createElement('button', {
+            type: 'button', disabled: !ready || foreground === undefined,
+            onClick: requestStop,
+          }, newerTurn ? '请求停止当前前台任务' : '请求停止前台任务') : null,
+          createElement('button', {
+            type: 'button', disabled: !ready || reviewStamp === rejectedReview,
+            onClick: () => { setReviewed(reviewStamp); setRejectedReview(null); setNeedsReview(false); },
+          }, reviewText),
+          mayConvert && !asQueue && draft.submission === undefined ? createElement('button', {
+            type: 'button', onClick: () => setAsQueue(true),
+          }, '转为普通排队') : null),
+          reviewed === null ? null : createElement('div', null,
+            createElement('div', null, mailbox.reconciling ? '正在核对 DSH 队列。' : '需要处理时，可使用 DSH 原生队列和聊天中的待投递插话。'),
+            reviewRows.length === 0 && reviewCurrent && mailbox.queueRevision !== undefined
+              ? createElement('div', null, '当前没有待处理旧信。') : null,
+            createElement('ul', { style: { maxHeight: '9rem', overflowY: 'auto', marginBlock: '0.25rem' } },
+              ...reviewRows.map(({ id, text, destination, status }) =>
+                createElement('li', { key: id, 'data-whale-urgent-old': true }, text, ' · ', destination, status)))),
+          (needsReview || (reviewed !== null && ready && !reviewCurrent)) && draft.submission === undefined
+            ? createElement('div', { role: 'status' }, '会话状态有变化，请重新核对旧消息队列。') : null,
+          asQueue && draft.submission === undefined && mayConvert
+            ? createElement('div', { role: 'status' }, '原任务可能继续运行。确认后，新信将进入 DSH 普通队列。') : null,
+          reviewed !== null && draft.submission === undefined ? createElement('div', { style: { display: 'flex', gap: '0.4rem', flexWrap: 'wrap' } },
+            createElement('button', { type: 'button', disabled: !maySend, onClick: submitUrgent },
+              asQueue ? '确认转为普通排队' : '确认发送紧急信'),
+            asQueue ? createElement('button', { type: 'button', onClick: () => setAsQueue(false) }, '继续等待') : null,
+          ) : null,
+          draft.submission === undefined ? null : draft.submission.postmark !== undefined || draft.submission.canceled
+            ? createElement('button', { type: 'button', onClick: startNewDraft }, '新建紧急稿')
+            : confirmNewDraft ? createElement('div', null,
+              createElement('p', null, '原稿将只读保留，继续核对原提交。'),
+              createElement('button', { type: 'button', onClick: startNewDraft }, '确认另建空白紧急稿'),
+              createElement('button', { type: 'button', onClick: () => setConfirmNewDraft(false) }, '保留当前稿件'))
+              : createElement('button', { type: 'button', onClick: () => setConfirmNewDraft(true) }, '另建空白紧急稿'),
+          ...(draft.previous ?? []).map(entry => createElement('div', { key: entry.id },
+            createElement('label', null, '原紧急稿', createElement('textarea', {
+              value: entry.text, readOnly: true, rows: 2, style: { display: 'block', width: '100%', boxSizing: 'border-box' },
+            })),
+            createElement('div', { role: 'status' },
+              entry.submission.mode === 'queue' ? '普通排队 · ' : '',
+              urgentDeliveryLabel(entry.submission, byRequestId.get(entry.id), mailbox.reconciling)))),
+        ));
+    }
+
+    /**
+     * @typedef {object} ReceiptDockProps
+     * @property {ReturnType<typeof observeReceipts>} [receipts]
+     * @property {ReturnType<typeof observeLetters>} [letters]
+     * @property {QueueManagement} [management]
+     * @property {UrgentSession} [urgent]
+     * @property {ReturnType<typeof createGrowthStore>} growth
+     * @property {number} [sceneId]
+     * @property {string} [sessionId]
+     * @property {Events} [events]
+     */
+
+    /** @param {ReceiptDockProps} props */
+    function ReceiptDock({ receipts, letters, management, urgent, growth, sceneId, sessionId, events }) {
       const source = receipts ?? unavailable;
       const view = useSyncExternalStore(source.subscribe, source.getSnapshot);
       const { receipt } = view;
@@ -2990,15 +3899,19 @@ window.__ModuleLoader__.load({
           receipts === undefined ? null : createElement(Wardrobe, { snapshot, growth }),
         )),
       receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
-      showLetters ? createElement(LetterList, { ...mailbox, selected, closeLetter, detailId }) : null,
+      mailbox !== null && management !== undefined ? createElement(LetterList, { ...mailbox, selected, closeLetter, detailId, management }) : null,
+      urgent === undefined || letters === undefined || mailbox === null ? null : createElement(UrgentDelivery, {
+        ...urgent, mailbox, letters, key: urgent.sessionId,
+      }),
       view.running ? createElement(OceanScene, { key: sceneId, statusRef }) : null,
       sessionId !== undefined && events !== undefined ? createElement(FishGuide, { sessionId, events, active: view.running, growth }) : null);
     }
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
     function apply(ctx) {
-      /** @type {Map<import('./dsh-contract').SessionBinding, { receipts: ReturnType<typeof observeReceipts>, letters: ReturnType<typeof observeLetters>, stop: () => void, sceneId: number, growth: ReturnType<typeof createGrowthStore> }>} */
+      /** @type {Map<SessionBinding, Required<ReceiptDockProps> & { stop: () => void }>} */
       const byBinding = new Map();
+
       /** @type {Map<string, ReturnType<typeof createLetterHistory>>} */
       const inactiveLetterHistories = new Map();
       const growth = createGrowthStore();
@@ -3031,8 +3944,10 @@ window.__ModuleLoader__.load({
           const history = inactiveLetterHistories.get(sessionId) ?? createLetterHistory();
           inactiveLetterHistories.delete(sessionId);
           const letters = observeLetters(binding, ctx, sessionId, history);
-          const unsubscribeGrowth = observeGrowth(binding.eventSource, growth);
+          const management = manageLetters(binding, ctx, letters);
+          const unsubscribeGrowth = observeGrowth(events, growth);
           const stop = binding.ctx.effect(() => () => {
+            management.dispose();
             unsubscribeGrowth();
             receipts.dispose();
             letters.dispose();
@@ -3043,7 +3958,8 @@ window.__ModuleLoader__.load({
               if (!oldest.done) inactiveLetterHistories.delete(oldest.value);
             }
           });
-          const observers = { receipts, letters, stop, growth, sceneId: nextId++, sessionId, events };
+          const urgent = { sessionId, binding, connection: ctx.connection };
+          const observers = { receipts, letters, management, urgent, stop, growth, sceneId: nextId++, sessionId, events };
           byBinding.set(binding, observers);
           return observers;
         },
