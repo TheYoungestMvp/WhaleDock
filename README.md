@@ -2,6 +2,8 @@
 
 小鲸快递在 DeepSeek Harness（DSH）的原生输入框上方显示投递回执、本次请求计时和待发消息追踪。完整范围见 [SPEC](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)。
 
+从原生输入到黄信封的跟做步骤、阶段源码和实机核对见 [Day15 综合实战](docs/day15-whale-express.md)。
+
 ## 在 DSH Web 中加载
 
 实现以 DSH **0.3.0-rc.5** 的 Web 插件接口为目标。用 `dsh --version` 核对宿主版本，实机结果以验收记录为准。
@@ -59,6 +61,10 @@ dsh --profile web --patch $whalePatch
 
 [Issue #26 成长存档 T17 实机验收](docs/acceptance-issue-26.md)
 
+从已送达的本轮插话打开「黄信封」，查看「发出时」「送达时」和「该步随后」。发出时以 DSH 可核对的入队位置为准。回执分别列出相关工具调用的开始、结果和可确认的效果。送达步骤没有后续可见动作时，回执会明确说明。
+
+在 DSH 授权读取当前会话时，用户可以展开「高级证据」，查看同批消息、事件时刻、工具记录及宿主实际写入的用户消息片段。回执会标明缺失和截断。
+
 ## 整理待发消息
 
 宿主允许时，可以在「消息追踪与送达回执」编辑或撤回纯文本，或将消息在同一队列内上移、下移。重排保留消息标识和随附内容。含附件或其他非文本内容的原条仍在列表中独立展示。
@@ -87,7 +93,7 @@ npm run typecheck
 npm pack --dry-run
 ```
 
-工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #6 双主题与受理动作](docs/acceptance-issue-6.md) · [Issue #7 多条待发送消息追踪](docs/acceptance-issue-7.md) · [Issue #8 送达邮戳与同批回执](docs/acceptance-issue-8.md) · [Issue #9 消息退回与断线恢复](docs/acceptance-issue-9.md) · [Issue #11 一鲸多瓶投递](docs/acceptance-issue-11.md) · [Issue #12 待发消息操作](docs/acceptance-issue-12.md) · [Issue #13 多封信手动整理与合并](docs/acceptance-issue-13.md) · [Issue #14 紧急投递与人工确认](docs/acceptance-issue-14.md)
+工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #6 双主题与受理动作](docs/acceptance-issue-6.md) · [Issue #7 多条待发送消息追踪](docs/acceptance-issue-7.md) · [Issue #8 送达邮戳与同批回执](docs/acceptance-issue-8.md) · [Issue #9 消息退回与断线恢复](docs/acceptance-issue-9.md) · [Issue #10 黄信封与上下文回执](docs/acceptance-issue-10.md) · [Issue #11 一鲸多瓶投递](docs/acceptance-issue-11.md) · [Issue #12 待发消息操作](docs/acceptance-issue-12.md) · [Issue #13 多封信手动整理与合并](docs/acceptance-issue-13.md) · [Issue #14 紧急投递与人工确认](docs/acceptance-issue-14.md)
 
 [Issue #20 气泡与小鲸鱼互动](docs/acceptance-issue-20.md) · [Issue #22 贝壳、成就与个性化装饰](docs/acceptance-issue-22.md)
 

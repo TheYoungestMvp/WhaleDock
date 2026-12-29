@@ -25,16 +25,20 @@ window.__ModuleLoader__.load({
     /** @param {OutputTimes} times @param {import('./dsh-contract').ModelChunk} chunk @param {number} at @param {boolean} visible */
     function recordOutput(times, chunk, at, visible) {
       if (!Number.isSafeInteger(at)) return;
-      const block = chunk.type === 'block-end' ? chunk.block : undefined;
-      const body = (chunk.type === 'text-delta' && nonEmpty(chunk.text))
-        || (block?.type === 'text' && nonEmpty(block.text));
-      const output = body || (chunk.type === 'reasoning-delta' && nonEmpty(chunk.text))
-        || (chunk.type === 'tool-call-delta' && (nonEmpty(chunk.name)
-          || (nonEmpty(chunk.id) && nonEmpty(chunk.argumentsDelta))))
-        || (block?.type === 'reasoning' && nonEmpty(block.text))
-        || (block?.type === 'tool-call' && nonEmpty(block.name));
-      if (output) times.responseAt ??= at;
-      if (body && visible) times.bodyAt ??= at;
+      const kind = visibleChunk(chunk);
+      if (kind !== undefined || (chunk.type === 'tool-call-delta'
+        && nonEmpty(chunk.id) && nonEmpty(chunk.argumentsDelta))) times.responseAt ??= at;
+      if (kind === 'text' && visible) times.bodyAt ??= at;
+    }
+
+    /** @param {Exclude<import('./dsh-contract').StreamRecord, { type: 'chunk' }>} record */
+    function firstStreamContentTime(record) {
+      const pieces = record.type === 'tool-call-chunks' ? record.args : record.texts;
+      const first = pieces.findIndex(nonEmpty);
+      if (first < 0) return undefined;
+      let at = record.time0;
+      for (let index = 0; index < first; index++) at += record.dt[index];
+      return at;
     }
 
     /** @param {OutputTimes} times @param {readonly import('./dsh-contract').StreamRecord[]} stream @param {boolean} visible */
@@ -48,12 +52,8 @@ window.__ModuleLoader__.load({
         if (record.type === 'tool-call-chunks' && nonEmpty(record.name)) {
           times.responseAt ??= record.time0;
         }
-        const pieces = record.type === 'tool-call-chunks' ? record.args : record.texts;
-        const first = pieces.findIndex(nonEmpty);
-        if (first < 0) continue;
-        let at = record.time0;
-        for (let index = 0; index < first; index++) at += record.dt[index];
-        if (!Number.isSafeInteger(at)) continue;
+        const at = firstStreamContentTime(record);
+        if (at === undefined || !Number.isSafeInteger(at)) continue;
         times.responseAt ??= at;
         if (visible && record.type === 'text-chunks') times.bodyAt ??= at;
       }
@@ -102,14 +102,13 @@ window.__ModuleLoader__.load({
       readOutput(timing, stream ?? [], visible);
       if (visible && timing.bodyAt === undefined && Number.isSafeInteger(event.time)) {
         for (const block of message?.content ?? []) {
-          const body = block.type === 'text' && nonEmpty(block.text);
-          if (body || (block.type === 'reasoning' && nonEmpty(block.text))
-            || (block.type === 'tool-call' && nonEmpty(block.name))) {
+          const kind = visibleBlock(block);
+          if (kind !== undefined) {
             if (timing.responseAt === undefined) {
               timing.responseAt = event.time;
               timing.atSettlement = true;
             }
-            if (body) {
+            if (kind === 'text') {
               timing.bodyAt = event.time;
               timing.atSettlement = true;
               break;
@@ -1219,8 +1218,15 @@ window.__ModuleLoader__.load({
     /** @typedef {{ turn: number, step: number }} StepLocation */
     /** @typedef {{ seq: number, time: number }} EventPosition */
     /** @typedef {StepLocation & EventPosition} Postmark */
-    /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, postmark?: Postmark, revision?: number, seq?: number, claim?: number, returned?: number, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
-    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', lastStatus?: 'queued' | 'claimed' | 'accepted', returned?: number, admissionTime?: number, observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, parts?: readonly string[], queue?: QueueEntry }} Letter */
+    /** @typedef {EventPosition & { location?: StepLocation, activity: 'tool' | 'step' | 'turn' | 'idle' | 'unknown', toolCount?: number, observed?: boolean }} ReceiptMoment */
+    /** @typedef {'text' | 'reasoning' | 'tool-preparing' | 'tool' | 'tool-result'} ActionKind */
+    /** @typedef {EventPosition & { kind: ActionKind, live?: boolean }} ReceiptAction */
+    /** @typedef {{ id: string, callId: string, name?: string, location: StepLocation, start?: EventPosition, sourceSeq?: number, stepClosedAt?: number, result?: EventPosition & { outcome: 'success' | 'error' | 'unknown' }, effect?: 'file-written' | 'file-edited' }} ReceiptTool */
+    /** @typedef {{ text: string, omittedBlocks: boolean, truncated: boolean }} InputFragment */
+    /** @typedef {{ sent?: ReceiptMoment, delivered: ReceiptMoment, firstAction?: ReceiptAction, actionStatus: 'waiting' | 'none' | 'unknown', tools: ReceiptTool[], historyLimited: boolean }} ContextReceipt */
+    /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, steering?: boolean, steeringAt?: EventPosition, postmark?: Postmark, revision?: number, seq?: number, claim?: number, returned?: number, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
+    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', lastStatus?: 'queued' | 'claimed' | 'accepted', returned?: number, admission?: EventPosition, observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, parts?: readonly string[], queue?: QueueEntry, fragment?: InputFragment, evidenceAvailable: boolean, deliveredSteering?: boolean }} Letter */
+    /** @typedef {ReturnType<typeof observeLetters>['observeContext']} ObserveContext */
     /** @typedef {'collect' | 'deliver' | 'return'} CourierMotion */
     /** @typedef {({ kind: 'deliver', step: string } | { kind: 'collect' | 'return', step?: undefined }) & { seq: number, ids: string[] }} MotionCue */
     /** @typedef {MotionCue & { beat: number, startedAt: number }} CourierAction */
@@ -1269,6 +1275,7 @@ window.__ModuleLoader__.load({
 
     const inboxTargets = /** @type {const} */ (['next-step', 'next-turn']);
     const maxInactiveLetterHistories = 20;
+    const fragmentLimit = 600;
 
     /** @param {StepLocation} location */
     const stepKey = ({ turn, step }) => `${turn}:${step}`;
@@ -1278,6 +1285,221 @@ window.__ModuleLoader__.load({
       const text = message.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim();
       const attachment = message.content.some(block => block.type === 'file' || block.type === 'image');
       return [text, attachment ? '含附件' : ''].filter(Boolean).join(' · ') || '消息';
+    }
+
+    /** @param {SessionEvent['data']} data */
+    function eventStep({ turn, step }) {
+      return turn === undefined || step === undefined ? undefined : { turn, step };
+    }
+
+    /** @param {ReceiptTool} tool @param {SessionEvent['data']['meta']} meta */
+    function fileEffect(tool, meta) {
+      // DSH's native write/edit attach this metadata only after the filesystem operation returns.
+      if (tool.result?.outcome !== 'success' || !nonEmpty(meta?.path)) return undefined;
+      if (tool.name === 'write' && (meta?.operation === 'create' || meta?.operation === 'update')) return 'file-written';
+      if (tool.name === 'edit' && Array.isArray(meta?.diffs) && meta.diffs.length > 0) return 'file-edited';
+      return undefined;
+    }
+
+    /** @param {{ type: string, text?: string, name?: string } | undefined} block @returns {ActionKind | undefined} */
+    function visibleBlock(block) {
+      if (block?.type === 'tool-call' && nonEmpty(block.name)) return 'tool-preparing';
+      if ((block?.type === 'text' || block?.type === 'reasoning') && nonEmpty(block.text)) return block.type;
+      return undefined;
+    }
+
+    /** @param {import('./dsh-contract').ModelChunk | undefined} chunk @returns {ActionKind | undefined} */
+    function visibleChunk(chunk) {
+      if (chunk?.type === 'block-end') return visibleBlock(chunk.block);
+      if (chunk?.type === 'tool-call-delta' && nonEmpty(chunk.name)) return 'tool-preparing';
+      if (chunk?.type === 'text-delta' && nonEmpty(chunk.text)) return 'text';
+      if (chunk?.type === 'reasoning-delta' && nonEmpty(chunk.text)) return 'reasoning';
+      return undefined;
+    }
+
+    /** @param {SessionEvent} event @returns {ReceiptAction | undefined} */
+    function firstSettledAction({ data, seq, time }) {
+      for (const record of data.stream ?? []) {
+        if (record.type === 'chunk') {
+          const kind = visibleChunk(record.chunk);
+          if (kind !== undefined) return { seq, time: record.time, kind };
+        } else if (record.type === 'tool-call-chunks') {
+          if (nonEmpty(record.name)) return { seq, time: record.time0, kind: 'tool-preparing' };
+        } else {
+          const at = firstStreamContentTime(record);
+          if (at !== undefined) return { seq, time: at, kind: record.type === 'text-chunks' ? 'text' : 'reasoning' };
+        }
+      }
+      for (const block of data.message?.content ?? []) {
+        const kind = visibleBlock(block);
+        if (kind !== undefined) return { seq, time, kind };
+      }
+      return undefined;
+    }
+
+    /** @param {boolean} complete */
+    function foldContext(complete) {
+      /** @type {Map<number, ReceiptMoment>} */
+      const admissions = new Map();
+      /** @type {Map<number, ReceiptMoment>} */
+      const deliveries = new Map();
+      /** @type {Map<number, InputFragment>} */
+      const written = new Map();
+      /** @type {Map<string, { actions: ReceiptAction[], liveAction?: ReceiptAction, closed: boolean }>} */
+      const steps = new Map();
+      /** @type {Map<number, ReceiptTool>} */
+      const calls = new Map();
+      /** @type {Map<string, ReceiptTool>} */
+      const callsById = new Map();
+      /** @type {ReceiptTool[]} */
+      const resultsWithoutStart = [];
+      /** @type {Set<ReceiptTool>} */
+      const active = new Set();
+      /** @type {StepLocation | undefined} */
+      let step;
+      /** @type {number | undefined} */
+      let turn;
+      let phaseKnown = complete;
+
+      /** @param {EventPosition} position @returns {ReceiptMoment} */
+      function moment(position) {
+        const activity = active.size > 0 ? 'tool' : step !== undefined ? 'step'
+          : turn !== undefined ? 'turn' : phaseKnown ? 'idle' : 'unknown';
+        return { ...position, location: step, activity, toolCount: active.size || undefined };
+      }
+
+      return {
+        written,
+        /** @param {SessionEvent} event */
+        append(event) {
+          const { data, type, seq, time } = event;
+          const position = { seq, time };
+          const location = eventStep(data);
+          const key = location === undefined ? undefined : stepKey(location);
+          const current = key === undefined ? undefined : steps.get(key);
+          if (type === 'turn/start') {
+            turn = data.turn;
+            step = undefined;
+          } else if (type === 'step/start' && key !== undefined && location !== undefined) {
+            turn = location.turn;
+            step = location;
+            steps.set(key, { actions: [], closed: false });
+          } else if (type === 'step/end' || type === 'turn/end') {
+            const ending = current ?? (step === undefined || (type === 'turn/end' && data.turn !== turn)
+              ? undefined : steps.get(stepKey(step)));
+            if (ending !== undefined) ending.closed = true;
+            for (const tool of active) {
+              if (tool.location.turn !== data.turn || (type === 'step/end' && stepKey(tool.location) !== key)) continue;
+              tool.stepClosedAt = seq;
+              active.delete(tool);
+            }
+            if (type === 'turn/end' && data.turn === turn) {
+              phaseKnown = true;
+              turn = undefined;
+              step = undefined;
+            } else if (step !== undefined && key === stepKey(step)) {
+              step = undefined;
+            }
+            return ending !== undefined;
+          } else if (type === 'agent/inbox/spliced' && data.inserted?.some(item => item.source.kind === 'user')) {
+            admissions.set(seq, moment(position));
+          } else if (type === 'user/message' && event.surfaceOp === 'append' && data.source?.kind === 'user') {
+            deliveries.set(seq, moment(position));
+            if (data.content !== undefined) {
+              const textBlocks = data.content.filter(block => block.type === 'text' && typeof block.text === 'string');
+              const text = textBlocks.map(block => block.text).join('\n');
+              written.set(seq, {
+                text: text.slice(0, fragmentLimit),
+                omittedBlocks: textBlocks.length < data.content.length,
+                truncated: text.length > fragmentLimit,
+              });
+            }
+          } else if (type === 'session/end-seed' && data.inherited === true) {
+            admissions.clear();
+            deliveries.clear();
+            written.clear();
+            steps.clear();
+            calls.clear();
+            callsById.clear();
+            resultsWithoutStart.length = 0;
+            active.clear();
+            step = undefined;
+            turn = undefined;
+            phaseKnown = true;
+          } else if (type === 'tool/call' && location !== undefined && data.callId !== undefined) {
+            const tool = { id: String(seq), callId: data.callId, name: data.name, location, start: position };
+            calls.set(seq, tool);
+            callsById.set(JSON.stringify([key, data.callId]), tool);
+            active.add(tool);
+            if (current?.closed === false) current.actions.push({ ...position, kind: 'tool' });
+            return true;
+          } else if (type === 'tool/result' && location !== undefined && data.message?.toolCallId !== undefined
+            && event.surfaceOp === 'append') {
+            const { toolCallId, isError } = data.message;
+            const source = event.sourceEventSeqs?.[0];
+            const call = source === undefined ? callsById.get(JSON.stringify([key, toolCallId])) : calls.get(source);
+            /** @type {ReceiptTool} */
+            const tool = call?.callId === toolCallId && stepKey(call.location) === key
+              ? call : { id: String(seq), callId: toolCallId, location, sourceSeq: source };
+            if (tool.result !== undefined) return false;
+            tool.result = { ...position, outcome: isError === true ? 'error' : isError === false ? 'success' : 'unknown' };
+            tool.effect = fileEffect(tool, data.meta);
+            active.delete(tool);
+            if (tool.start === undefined) resultsWithoutStart.push(tool);
+            if (current?.closed === false) current.actions.push({ ...position, kind: 'tool-result' });
+            return true;
+          } else if (current?.closed === false && type === 'assistant/live-chunk' && current.liveAction === undefined) {
+            const kind = visibleChunk(data.chunk);
+            if (kind !== undefined) {
+              current.liveAction = { ...position, kind, live: true };
+              return true;
+            }
+          } else if (current?.closed === false && (type === 'assistant/attempt'
+            || (type === 'assistant/message' && event.surfaceOp === 'append'))) {
+            const action = firstSettledAction(event);
+            current.liveAction = undefined;
+            if (action !== undefined) current.actions.push(action);
+            return true;
+          } else if (current !== undefined && type === 'llm/retry') {
+            current.liveAction = undefined;
+            return true;
+          }
+          return false;
+        },
+        discardLiveAction() {
+          const current = step === undefined ? undefined : steps.get(stepKey(step));
+          if (current !== undefined) current.liveAction = undefined;
+        },
+        /** @param {InboxRecord} row @returns {ContextReceipt | undefined} */
+        receipt({ admission, postmark, steering, steeringAt }) {
+          if (postmark === undefined || !steering) return undefined;
+          const sent = admission === undefined ? undefined : admissions.get(admission.seq);
+          const nearest = steeringAt === undefined ? undefined : admissions.get(steeringAt.seq);
+          const sentPosition = sent ?? nearest;
+          const observableSent = sentPosition === undefined ? undefined : { ...sentPosition, observed: true };
+          const delivered = deliveries.get(postmark.seq) ?? {
+            ...postmark, location: { turn: postmark.turn, step: postmark.step }, activity: 'unknown',
+          };
+          const key = stepKey(postmark);
+          const deliveryStep = steps.get(key);
+          const firstDurable = deliveryStep?.actions.find(action => action.seq > postmark.seq);
+          const live = deliveryStep?.liveAction;
+          const firstAction = live !== undefined && live.seq > postmark.seq && live.seq < (firstDurable?.seq ?? Infinity)
+            ? live : firstDurable;
+          const tools = [...calls.values(), ...resultsWithoutStart].filter(tool => {
+            if (stepKey(tool.location) === key) return true;
+            const start = tool.start?.seq ?? tool.sourceSeq;
+            const end = tool.result?.seq ?? tool.stepClosedAt;
+            if (start === undefined) return end !== undefined && end > (observableSent?.seq ?? postmark.seq) && end < postmark.seq;
+            return start < postmark.seq && (end === undefined || end > (observableSent?.seq ?? postmark.seq));
+          }).map(tool => ({ ...tool }));
+          return {
+            sent: observableSent, delivered, firstAction, tools,
+            actionStatus: deliveryStep?.closed === true ? 'none' : deliveryStep === undefined ? 'unknown' : 'waiting',
+            historyLimited: !complete || sent === undefined || !deliveries.has(postmark.seq),
+          };
+        },
+      };
     }
 
     /** @param {boolean} complete @param {ReadonlyMap<string, InboxRecord>} known */
@@ -1349,6 +1571,8 @@ window.__ModuleLoader__.load({
                 message, target, seq, revision: seq, status: 'queued', returned: returned ? seq : previous?.returned,
                 admission: previous === undefined && complete && !inheritedIds.has(message.id)
                   ? { seq, time } : previous?.admission,
+                steering: previous?.steering || target === 'next-step',
+                steeringAt: previous?.steeringAt ?? (target === 'next-step' && !inheritedIds.has(message.id) ? { seq, time } : undefined),
               });
               claims.delete(message.id);
             }
@@ -1401,7 +1625,7 @@ window.__ModuleLoader__.load({
     }
 
     /** @param {import('./dsh-contract').SessionBinding} binding @param {ClientContext} ctx @param {string} sessionId @param {ReturnType<typeof createLetterHistory>} history */
-    function observeLetters({ session, eventSource }, { connection, remote }, sessionId, history) {
+    function observeLetters({ session, eventSource }, { connection, remote, uiSession }, sessionId, history) {
       const inbox = session.projections.faceOf('inbox');
       /** @type {Set<() => void>} */
       const listeners = new Set();
@@ -1409,6 +1633,11 @@ window.__ModuleLoader__.load({
       /** @type {Mailbox} */
       let mailbox = { letters: [], reconciling: true, partial: false, pendingOrder: [] };
       let fold = foldInbox(false, known);
+      let context = foldContext(false);
+      /** @type {Map<string, { snapshot: ContextReceipt | undefined, listeners: Set<() => void> }>} */
+      const openedContexts = new Map();
+      let evidenceAvailable = false;
+      let canFollow = false;
       let needsQueueBaseline = false;
       let historyGeneration = session.getSnapshot().openState === 'open' ? connection.generation.getSnapshot()?.id : undefined;
       let cancellationGeneration = connection.generation.getSnapshot()?.id;
@@ -1495,6 +1724,12 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /** @param {string} id */
+      function readContext(id) {
+        const record = evidenceAvailable ? known.get(id) : undefined;
+        return record === undefined ? undefined : context.receipt(record);
+      }
+
       function publish() {
         const { pendingSubmissions, openState, running, subagent } = session.getSnapshot();
         const generation = connection.generation.getSnapshot()?.id;
@@ -1507,6 +1742,7 @@ window.__ModuleLoader__.load({
         }
         const current = openState === 'open' && connection.state.getSnapshot() === 'connected'
           && generation !== undefined && generation === historyGeneration;
+        evidenceAvailable = current && canFollow;
         const projectionSeq = session.projections.seqOf('inbox');
         // An inbox snapshot may arrive on its own stream before or after the matching journal records.
         const synchronized = current && projectionSeq !== undefined && projectionSeq >= fold.inboxSeq && projectionSeq <= fold.journalSeq;
@@ -1539,10 +1775,17 @@ window.__ModuleLoader__.load({
           const latest = earlier !== undefined && (earlier.postmark !== undefined || (earlier.seq ?? -1) > (row.seq ?? -1))
             ? earlier : row;
           const returned = (earlier?.returned ?? -1) > (row.returned ?? -1) ? earlier?.returned : row.returned;
-          known.set(id, { ...latest, admission, returned });
+          known.set(id, {
+            ...latest, admission, returned,
+            steering: row.steering || earlier?.steering || (row.message.source.rpcId !== undefined
+              && acceptedEchoes.get(row.message.source.rpcId)?.placement === 'steering'),
+            steeringAt: row.steeringAt ?? earlier?.steeringAt,
+          });
         }
         for (const [id, pendingRow] of pending) {
-          if (!known.has(id) && !fold.records.has(id)) known.set(id, { ...pendingRow, status: 'queued' });
+          if (!known.has(id) && !fold.records.has(id)) known.set(id, {
+            ...pendingRow, status: 'queued', steering: pendingRow.target === 'next-step',
+          });
         }
 
         const now = performance.now();
@@ -1594,8 +1837,12 @@ window.__ModuleLoader__.load({
           }
           if (postmark !== undefined && fold.respondedSteps.has(stepKey(postmark))) confirmedResponses.add(id);
           next.push({
-            id, requestId, target, status, lastStatus, postmark, queue, parts, returned: record.returned, text: preview(message),
-            admissionTime: admission?.time,
+            id, requestId, target, status, lastStatus, postmark, queue, parts, returned: record.returned,
+            admission,
+            evidenceAvailable,
+            text: evidenceAvailable && (postmark === undefined || !record.steering) ? preview(message) : '',
+            fragment: evidenceAvailable && postmark !== undefined ? context.written.get(postmark.seq) : undefined,
+            deliveredSteering: postmark !== undefined && record.steering === true,
             responseConfirmed: confirmedResponses.has(id),
             observedAt: observed.get(id),
             waitMs: postmark !== undefined && admission !== undefined && admission.seq < postmark.seq
@@ -1607,7 +1854,7 @@ window.__ModuleLoader__.load({
         for (const echo of acceptedEchoes.values()) {
           const awaitingInbox = current && pendingRequests.has(echo.requestId);
           next.push({
-            id: echo.requestId, requestId: echo.requestId, text: echo.text || '消息',
+            id: echo.requestId, requestId: echo.requestId, text: evidenceAvailable ? echo.text || '消息' : '', evidenceAvailable,
             target: echo.placement === 'queued' ? 'next-turn' : echo.placement === 'steering' ? 'next-step' : undefined,
             status: awaitingInbox ? 'accepted' : 'unknown', lastStatus: awaitingInbox ? undefined : 'accepted',
           });
@@ -1618,9 +1865,16 @@ window.__ModuleLoader__.load({
           partial: eventSource.getSnapshot().hasMore, action,
           queueRevision: projection === undefined ? undefined : projectionSeq, pendingOrder: [...pending.keys()],
         };
-        if (JSON.stringify(updated) === JSON.stringify(mailbox)) return;
-        mailbox = updated;
-        notify();
+        const changed = JSON.stringify(updated) !== JSON.stringify(mailbox);
+        if (changed) mailbox = updated;
+        // Only mounted envelope contents subscribe to their receipt evidence.
+        for (const [id, opened] of openedContexts) {
+          const snapshot = readContext(id);
+          if (JSON.stringify(snapshot) === JSON.stringify(opened.snapshot)) continue;
+          opened.snapshot = snapshot;
+          for (const listener of opened.listeners) listener();
+        }
+        if (changed) notify();
       }
 
       function schedule() {
@@ -1636,23 +1890,36 @@ window.__ModuleLoader__.load({
       function rebuild() {
         const { entries, hasMore } = eventSource.getSnapshot();
         fold = foldInbox(!hasMore, known);
+        context = foldContext(!hasMore);
         needsQueueBaseline = hasMore;
         const baseline = history.inboxBaseline;
         const first = entries.find(entry => entry.type === 'event');
         // Reuse older queue positions only when the journal contains every later splice.
         let restoreBaseline = hasMore && baseline !== undefined && first !== undefined && first.event.seq <= baseline.seq + 1;
-        for (const entry of entries) {
-          if (entry.type !== 'event') continue;
-          if (restoreBaseline && baseline !== undefined && entry.event.seq > baseline.seq) {
+        for (const { type, event } of entries) {
+          context.append(event);
+          if (type !== 'event') continue;
+          if (restoreBaseline && baseline !== undefined && event.seq > baseline.seq) {
             needsQueueBaseline = !fold.seedPending(baseline.inbox);
             restoreBaseline = false;
           }
-          fold.append(entry.event);
+          fold.append(event);
         }
       }
 
-      const subscriptions = [session.subscribe(schedule), inbox.subscribe(schedule), connection.state.subscribe(schedule),
+      const subscriptions = [session.subscribe(schedule), inbox.subscribe(schedule), connection.state.subscribe(() => {
+        if (connection.state.getSnapshot() !== 'connected') context.discardLiveAction();
+        schedule();
+      }),
         connection.generation.subscribe(schedule),
+        uiSession.whenAccess(sessionId, 'session/follow', () => {
+          canFollow = true;
+          schedule();
+          return () => {
+            canFollow = false;
+            if (!disposed) publish();
+          };
+        }),
         eventSource.subscribe(() => {
           const { change } = eventSource.getSnapshot();
           if (change.kind === 'replace' || change.kind === 'prepend') {
@@ -1664,12 +1931,16 @@ window.__ModuleLoader__.load({
             }
             schedule();
           } else if (change.kind === 'append') {
-            for (const entry of change.entries) if (entry.type === 'event') {
-              fold.append(entry.event);
-              schedule();
+            for (const entry of change.entries) {
+              if (entry.type === 'event') fold.append(entry.event);
+              if (context.append(entry.event) || entry.type === 'event') schedule();
             }
-          } else if (change.kind === 'settle-assistant' && change.entry !== undefined) {
-            fold.append(change.entry.event);
+          } else if (change.kind === 'settle-assistant') {
+            context.discardLiveAction();
+            if (change.entry !== undefined) {
+              fold.append(change.entry.event);
+              context.append(change.entry.event);
+            }
             schedule();
           }
         })];
@@ -1678,6 +1949,22 @@ window.__ModuleLoader__.load({
       publish();
       return {
         getSnapshot: () => mailbox,
+        /** @param {string} id */
+        observeContext(id) {
+          return {
+            getSnapshot: () => openedContexts.get(id)?.snapshot,
+            /** @param {() => void} listener */
+            subscribe(listener) {
+              const opened = openedContexts.get(id) ?? { snapshot: readContext(id), listeners: new Set() };
+              openedContexts.set(id, opened);
+              opened.listeners.add(listener);
+              return () => {
+                opened.listeners.delete(listener);
+                if (opened.listeners.size === 0) openedContexts.delete(id);
+              };
+            },
+          };
+        },
         readCurrent() {
           if (!disposed) publish();
           return mailbox;
@@ -1693,6 +1980,7 @@ window.__ModuleLoader__.load({
           clearMotion();
           for (const unsubscribe of subscriptions) unsubscribe();
           listeners.clear();
+          openedContexts.clear();
         },
       };
     }
@@ -2444,6 +2732,126 @@ window.__ModuleLoader__.load({
     /** @param {StepLocation} location */
     const stepLabel = ({ turn, step }) => `第 ${turn} 轮第 ${step} 步`;
 
+    const receiptActivity = {
+      tool: '正在处理工具调用', step: '步骤正在进行', turn: '轮次正在进行', idle: '会话空闲', unknown: '任务状态未确认',
+    };
+
+    const receiptOutcome = { success: '工具报告成功', error: '工具报告错误', unknown: '工具已返回，结果状态未确认' };
+    const receiptEffect = { 'file-written': '有文件写入证据', 'file-edited': '有文件修改证据' };
+    const receiptAction = {
+      text: '出现可见正文', reasoning: '出现推理记录', 'tool-preparing': '出现待处理工具调用',
+      tool: '开始处理工具调用', 'tool-result': '工具结果已返回',
+    };
+    const receiptActionEmpty = { waiting: '等待该步的可见动作', none: '该步没有后续可见动作', unknown: '该步的首个后续可见动作未确认' };
+
+    /** @param {ReceiptMoment | undefined} moment */
+    function momentLabel(moment) {
+      if (moment === undefined) return '发出时的任务状态未确认';
+      const location = moment.location === undefined ? '' : ` · ${stepLabel(moment.location)}`;
+      const activity = moment.activity === 'tool' && moment.toolCount !== undefined
+        ? `正在处理 ${moment.toolCount} 个工具调用` : receiptActivity[moment.activity];
+      return `${moment.observed ? '最近可确认位置 · ' : ''}${activity}${location}`;
+    }
+
+    /** @param {EventPosition | undefined} position */
+    function evidenceLabel(position) {
+      if (position === undefined) return '记录缺失';
+      if ('live' in position) return clock(position.time) + ' · 本页实时观测';
+      return `${clock(position.time)} · 事件 #${position.seq}`;
+    }
+
+    /** @param {{ letter: Letter, batch: Letter[], context: ContextReceipt }} props */
+    function ReceiptEvidence({ letter, batch, context }) {
+      const [open, setOpen] = useState(() => false);
+      const { sent, delivered, firstAction, tools, historyLimited } = context;
+      return createElement('details', {
+        'data-whale-context-advanced': true,
+        onToggle: (/** @type {{ currentTarget: HTMLDetailsElement }} */ event) => setOpen(event.currentTarget.open),
+      }, createElement('summary', { style: { cursor: 'pointer' } }, '高级证据'),
+      !open ? null : createElement('div', { style: { paddingInlineStart: '0.75rem' } },
+        historyLimited ? createElement('p', null, '会话历史已截断或不完整，部分证据可能缺失。') : null,
+        createElement('dl', { style: { marginBlock: '0.5rem' } },
+          createElement('dt', null, '发出时的 DSH 入队观察'), createElement('dd', null, evidenceLabel(sent)),
+          createElement('dt', null, '实际送达'), createElement('dd', null, evidenceLabel(delivered)),
+          createElement('dt', null, '该步首个可见动作'), createElement('dd', null,
+            firstAction === undefined ? receiptActionEmpty[context.actionStatus] : evidenceLabel(firstAction))),
+        createElement('p', null, `该步可见消息片段（${batch.length} 封）`),
+        createElement('ol', null, ...batch.map(item => {
+          const fragment = item.evidenceAvailable ? item.fragment : undefined;
+          const writtenText = fragment?.text;
+          return createElement('li', { key: item.id },
+            createElement('strong', null, item === letter ? '本封消息' : '同批消息'),
+            createElement('div', null, `入队 ${evidenceLabel(item.admission)}`),
+            createElement('div', null, `写入 ${evidenceLabel(item.postmark)}`),
+            writtenText === undefined || writtenText.length === 0
+              ? createElement('div', null, '当前会话未提供此消息的可见文本片段。')
+              : createElement('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } },
+                writtenText, fragment?.truncated ? '…（片段已截断）' : null),
+            fragment?.omittedBlocks ? createElement('div', null, '已省略非文本或不可用的内容块。') : null);
+        })),
+        createElement('p', null, '以上片段来自 DSH 已写入该步的用户消息。完整模型请求内容未提供。'),
+        tools.length === 0 ? createElement('p', null, '当前记录没有可关联的工具证据。')
+          : createElement('ol', null, ...tools.map(tool => createElement('li', { key: tool.id },
+          createElement('strong', null, tool.name ?? '工具名称未确认'),
+          createElement('div', null, `开始 ${evidenceLabel(tool.start)}`),
+          createElement('div', null, `结果 ${evidenceLabel(tool.result)}`))))));
+    }
+
+    /** @param {{ letter: Letter, batch: Letter[], observeContext: ObserveContext }} props */
+    function EnvelopeContents({ letter, batch, observeContext }) {
+      const source = useMemo(() => observeContext(letter.id), [observeContext, letter.id]);
+      const context = useSyncExternalStore(source.subscribe, source.getSnapshot);
+      if (context === undefined) return null;
+      const { sent, delivered, firstAction, tools } = context;
+      const panels = [
+        { key: 'sent', title: '发出时', detail: momentLabel(sent), time: sent?.time },
+        { key: 'delivered', title: '送达时', detail: momentLabel(delivered), time: delivered.time },
+        { key: 'after', title: '该步随后', detail: firstAction === undefined
+          ? receiptActionEmpty[context.actionStatus] : receiptAction[firstAction.kind], time: firstAction?.time },
+      ];
+      return createElement('div', { style: { marginBlock: '0.5rem' } },
+        createElement('dl', {
+          style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 10rem), 1fr))', gap: '0.35rem', margin: 0 },
+        }, ...panels.map(({ key, title, detail, time }) => createElement('div', {
+          key, 'data-whale-context-phase': key,
+          style: { minWidth: 0, padding: '0.45rem', borderRadius: '0.35rem', background: 'color-mix(in srgb, currentColor 7%, transparent)' },
+        }, createElement('dt', { style: { fontWeight: 600 } }, title),
+        createElement('dd', { style: { margin: 0 } }, detail,
+          time === undefined ? null : createElement('div', null, clock(time)))))),
+        tools.length === 0 ? null : createElement('ol', {
+          'aria-label': '相关工具', style: { paddingInlineStart: '1.2rem' },
+        }, ...tools.map(tool => {
+          const { start, result, location, effect } = tool;
+          const startSeq = start?.seq ?? tool.sourceSeq;
+          const earlier = startSeq !== undefined && startSeq < delivered.seq;
+          const returned = result === undefined ? '未确认' : `${clock(result.time)} · ${result.seq > delivered.seq ? '送达后返回' : '送达前已返回'} · ${receiptOutcome[result.outcome]}`;
+          return createElement('li', { key: tool.id, 'data-whale-context-tool': true },
+            createElement('div', null, earlier ? '送达前开始处理的工具调用' : '相关工具调用', ` · ${stepLabel(location)}`),
+            createElement('div', null, `开始 ${start === undefined ? '时刻未确认' : clock(start.time)}`),
+            createElement('div', null, `结果 ${returned}`),
+            createElement('div', null, `效果 ${effect === undefined ? '实际效果未确认' : receiptEffect[effect]}`));
+        })),
+        createElement(ReceiptEvidence, { letter, batch, context }));
+    }
+
+    /** @param {{ letter: Letter, batch: Letter[], observeContext: ObserveContext }} props */
+    function YellowEnvelope({ letter, batch, observeContext }) {
+      const [open, setOpen] = useState(() => false);
+      return createElement('details', {
+        'data-whale-envelope': true, style: { marginBlock: '0.35rem' },
+        onToggle: (/** @type {{ currentTarget: HTMLDetailsElement }} */ event) => setOpen(event.currentTarget.open),
+      }, createElement('summary', { style: { cursor: 'pointer' } },
+        createElement('span', {
+          style: {
+            display: 'inline-block', padding: '0.1rem 0.45rem', borderRadius: '0.3rem',
+            background: '#f5cb5c', color: '#382b07', fontWeight: 600,
+          },
+        }, createElement('span', { 'aria-hidden': 'true' }, '✉ '), '黄信封')),
+      !open ? null : letter.evidenceAvailable
+        ? createElement(EnvelopeContents, { letter, batch, observeContext })
+        : createElement('p', null, '当前无法从 DSH 核对上下文证据。'));
+    }
+
     /** @param {Letter[]} letters */
     function groupLetters(letters) {
       /** @type {Map<string, Letter[]>} */
@@ -2476,9 +2884,9 @@ window.__ModuleLoader__.load({
       }, label);
     }
 
-    /** @param {Letter} letter @param {number} now @param {{ expanded?: boolean, stamp?: boolean, actions?: unknown }} [options] */
-    function renderLetter(letter, now, { expanded = false, stamp = true, actions = null } = {}) {
-      const { id, target, text, status, lastStatus, returned, admissionTime, postmark, responseConfirmed, observedAt, waitMs, requestId } = letter;
+    /** @param {Letter} letter @param {number} now @param {ObserveContext} observeContext @param {{ expanded?: boolean, stamp?: boolean, actions?: unknown, batch?: Letter[] }} [options] */
+    function renderLetter(letter, now, observeContext, { expanded = false, stamp = true, actions = null, batch = [letter] } = {}) {
+      const { id, target, text, status, lastStatus, returned, admission, postmark, responseConfirmed, observedAt, waitMs, requestId, deliveredSteering } = letter;
       const active = status === 'queued' || status === 'claimed';
       const wait = waitMs !== undefined ? `入队至写入 ${waitMs} ms`
         : active && observedAt !== undefined ? `距本页首次观察约 ${Math.floor(Math.max(0, now - observedAt) / 1000)} 秒` : '等待时间未知';
@@ -2490,7 +2898,7 @@ window.__ModuleLoader__.load({
         'data-whale-target': target, 'data-whale-status': status, 'data-whale-wait-ms': waitMs,
         'data-whale-returned': returned === undefined ? undefined : true,
         style: { paddingBlock: '0.25rem' },
-      }, createElement('div', {
+      }, deliveredSteering ? createElement('div', null, '已送达插话') : text === '' ? null : createElement('div', {
         title: text, style: expanded ? { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }
           : { textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' },
       }, text), createElement('div', null,
@@ -2499,10 +2907,11 @@ window.__ModuleLoader__.load({
           ? createElement('strong', { 'data-whale-postmark': true }, `邮戳 · ${written}`) : written,
         ` · ${wait}`,
         returned === undefined ? null : ' · 曾退回队列',
-        returned !== undefined && active && admissionTime !== undefined
-          ? ` · 首次入队 ${new Date(admissionTime).toLocaleTimeString()}` : null,
+        returned !== undefined && active && admission !== undefined
+          ? ` · 首次入队 ${new Date(admission.time).toLocaleTimeString()}` : null,
         lastStatus === undefined ? null : ` · 最后确认：${lastLetterStatus[lastStatus]}`),
       postmark === undefined ? null : createElement('div', null, responseConfirmed ? '该步模型服务已响应' : '该步模型回音待确认'),
+      deliveredSteering ? createElement(YellowEnvelope, { letter, batch, observeContext }) : null,
       actions);
     }
 
@@ -2625,15 +3034,16 @@ window.__ModuleLoader__.load({
           queueButton(applied ? '完成核对' : '放弃整理草稿', management.closeMerge, busy || draft !== undefined || merge.outcome === 'unknown')));
     }
 
-    /** @param {Mailbox & { selected?: Letter, closeLetter: () => void, detailId: string, management: QueueManagement }} props */
-    function LetterList({ letters, reconciling, queueRevision, partial, selected, closeLetter, detailId, management }) {
+    /** @param {Mailbox & { selected?: Letter, closeLetter: () => void, detailId: string, management: QueueManagement, observeContext: ObserveContext }} props */
+    function LetterList({ letters, reconciling, queueRevision, partial, selected, closeLetter, detailId, management, observeContext }) {
       const [open, setOpen] = useState(() => false);
       const [now, setNow] = useState(() => performance.now());
       const queueControls = useSyncExternalStore(management.subscribe, management.getSnapshot);
       const controls = queueRevision === undefined ? { ...queueControls, access: /** @type {const} */ ('checking') } : queueControls;
       useEffect(() => open ? management.activate() : undefined, [open, management]);
-      /** @param {Letter} letter */
-      const renderRow = letter => renderLetter(letter, now, { stamp: open || letter.id !== selected?.id, actions: renderQueueActions(letter, management, controls) });
+      const groups = groupLetters(letters);
+      /** @param {Letter} letter @param {Letter[]} batch */
+      const renderRow = (letter, batch) => renderLetter(letter, now, observeContext, { batch, stamp: open || letter.id !== selected?.id, actions: renderQueueActions(letter, management, controls) });
       const ticking = selected?.status === 'queued' || selected?.status === 'claimed'
         || (open && letters.some(({ status }) => status === 'queued' || status === 'claimed'));
       useEffect(() => {
@@ -2654,7 +3064,7 @@ window.__ModuleLoader__.load({
         id: detailId, className: 'whale-express-open-letter', 'aria-label': '瓶中信件',
       }, createElement('button', {
         type: 'button', className: 'whale-express-close-letter', 'aria-label': '关闭瓶中信件', onClick: closeLetter,
-      }, '×'), renderLetter(selected, now, { expanded: true, stamp: !open })), createElement('details', {
+      }, '×'), renderLetter(selected, now, observeContext, { expanded: true, stamp: !open, batch: groups.find(group => group.includes(selected)) })), createElement('details', {
         'data-whale-letters': true, 'data-whale-reconciling': reconciling ? true : undefined, open,
       }, createElement('summary', {
         onClick(/** @type {{ preventDefault(): void }} */ event) {
@@ -2669,15 +3079,15 @@ window.__ModuleLoader__.load({
       createElement(MergeEditor, { letters, management, controls }),
       selectedCount > 0 ? queueButton('整理所选消息', management.startMerge,
         selectedCount < 2 || controls.busy || controls.draft !== undefined || controls.access !== 'ready') : null,
-      createElement('ol', { style: { maxHeight: '11rem', overflowY: 'auto', margin: '0.35rem 0', paddingInlineStart: '1.6rem' } },
-        ...groupLetters(letters).map(group => {
+      createElement('ol', { style: { maxHeight: 'min(22rem, 38vh)', overflowY: 'auto', margin: '0.35rem 0', paddingInlineStart: '1.6rem' } },
+        ...groups.map(group => {
           const [first] = group;
-          if (group.length === 1 || first.postmark === undefined) return renderRow(first);
+          if (group.length === 1 || first.postmark === undefined) return renderRow(first, group);
           const key = stepKey(first.postmark);
           return createElement('li', {
             key: `batch:${key}`, 'data-whale-batch': key, style: { paddingBlock: '0.25rem' },
           }, createElement('strong', null, `同批回执 · ${stepLabel(first.postmark)} · ${group.length} 封`),
-          createElement('ol', { style: { paddingInlineStart: '1.2rem' } }, ...group.map(renderRow)));
+          createElement('ol', { style: { paddingInlineStart: '1.2rem' } }, ...group.map(letter => renderRow(letter, group))));
         }))));
     }
 
@@ -3933,7 +4343,9 @@ window.__ModuleLoader__.load({
           receipts === undefined ? null : createElement(Wardrobe, { snapshot, growth }),
         )),
       receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
-      mailbox !== null && management !== undefined ? createElement(LetterList, { ...mailbox, selected, closeLetter, detailId, management }) : null,
+      mailbox !== null && management !== undefined && letters !== undefined ? createElement(LetterList, {
+        ...mailbox, selected, closeLetter, detailId, management, observeContext: letters.observeContext,
+      }) : null,
       urgent === undefined || letters === undefined || mailbox === null ? null : createElement(UrgentDelivery, {
         ...urgent, mailbox, letters, key: urgent.sessionId,
       }),
@@ -4000,6 +4412,6 @@ window.__ModuleLoader__.load({
       }, ReceiptDock));
     }
 
-    return { inject: ['slots', 'sessions', 'conversation', 'connection', 'remote', 'remote.session'], apply };
+    return { inject: ['slots', 'sessions', 'conversation', 'connection', 'remote', 'remote.session', 'uiSession'], apply };
   },
 });
