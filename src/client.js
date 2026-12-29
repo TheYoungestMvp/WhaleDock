@@ -564,11 +564,158 @@ window.__ModuleLoader__.load({
     /** @typedef {{ points: number, deliveries: number, shells: number, firstFollowUp: boolean, equipped: Decoration }} SavedGrowth */
     /** @typedef {{ deliveries: number, shellPicked: boolean }} GrowthDay */
     /** @typedef {SavedGrowth & { shellAvailable: boolean }} GrowthProgress */
-    /** @typedef {{ status: 'loading' | 'ready' | 'error', progress: GrowthProgress }} GrowthSnapshot */
+    /** @typedef {{ status: 'loading' | 'ready' | 'error', progress: GrowthProgress, hasBackup: boolean }} GrowthSnapshot */
     /** @typedef {{ kind: 'shell' } | { kind: 'equip', decoration: Decoration }} GrowthChange */
 
     /** @type {SavedGrowth} */
     const emptyGrowth = { points: 0, deliveries: 0, shells: 0, firstFollowUp: false, equipped: 'none' };
+
+    const growthArchiveFormat = 'whale-express-growth';
+    const growthArchiveVersion = 1;
+    const growthArchiveMaxBytes = 32 * 1024 * 1024;
+    const canFingerprintRewards = globalThis.crypto?.subtle !== undefined;
+    const archiveSecureContextMessage = '请使用本机地址或 HTTPS 打开 DSH 后使用成长存档。';
+    const speciesCatalog = { shoal: { name: '海蓝鱼', rarity: '常见' } };
+    /** @typedef {keyof typeof speciesCatalog} SpeciesId */
+    /** @typedef {{ firstSeen: string, count: number }} Sighting */
+    /** @typedef {Sighting & { id: SpeciesId }} ArchiveSighting */
+    /** @typedef {GrowthDay & { date: string }} ArchiveDay */
+    /** @typedef {Exclude<Decoration, 'none'>} UnlockableDecoration */
+    /** @typedef {{
+     *   format: typeof growthArchiveFormat, version: typeof growthArchiveVersion, savedAt: string,
+     *   growth: Omit<SavedGrowth, 'equipped'>,
+     *   decorations: { equipped: Decoration, unlocked: UnlockableDecoration[] },
+     *   species: ArchiveSighting[],
+     *   rewards: { days: ArchiveDay[], deliveries: string[], encounters: string[] },
+     * }} GrowthArchive */
+
+    class GrowthArchiveError extends Error {}
+
+    /** @param {unknown} condition @param {string} message @returns {asserts condition} */
+    function requireArchive(condition, message) {
+      if (!condition) throw new GrowthArchiveError(message);
+    }
+
+    /** @param {unknown} value @returns {value is Record<string, unknown>} */
+    function archiveRecord(value) {
+      return typeof value === 'object' && value !== null && !Array.isArray(value);
+    }
+
+    /** @param {unknown} value @param {readonly string[]} keys @param {string} message */
+    function archiveFields(value, keys, message) {
+      requireArchive(archiveRecord(value) && Object.keys(value).length === keys.length
+        && keys.every(key => Object.hasOwn(value, key)), message);
+      return value;
+    }
+
+    /** @param {unknown} value @returns {value is number} */
+    function archiveCount(value) {
+      return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+    }
+
+    /** @param {unknown} value @returns {value is string} */
+    function archiveDate(value) {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+      const time = Date.parse(value);
+      return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
+    }
+
+    /** @param {number} points @returns {UnlockableDecoration[]} */
+    function unlockedDecorations(points) {
+      /** @type {UnlockableDecoration[]} */
+      const unlockable = ['shell', 'star'];
+      return unlockable.filter(decoration => points >= decorationPoints[decoration]);
+    }
+
+    /** @param {unknown} value */
+    function archiveTokens(value) {
+      const message = '存档的奖励去重记录无效。';
+      requireArchive(Array.isArray(value), message);
+      /** @type {Set<string>} */
+      const tokens = new Set();
+      for (const token of value) {
+        requireArchive(typeof token === 'string' && /^[a-f0-9]{64}$/u.test(token) && !tokens.has(token), message);
+        tokens.add(token);
+      }
+      return [...tokens];
+    }
+
+    /** @param {unknown} value @returns {GrowthArchive} */
+    function validateGrowthArchive(value) {
+      requireArchive(archiveRecord(value) && value.format === growthArchiveFormat, '这不是小鲸快递的成长存档。');
+      requireArchive(value.version === growthArchiveVersion, '此存档的格式版本不受支持。');
+      const fields = archiveFields(value, ['format', 'version', 'savedAt', 'growth', 'decorations', 'species', 'rewards'],
+        '存档字段不完整或包含未识别的字段。');
+      const { savedAt } = fields;
+      requireArchive(typeof savedAt === 'string' && Number.isFinite(Date.parse(savedAt))
+        && new Date(savedAt).toISOString() === savedAt, '存档的保存时间无效。');
+
+      const growthMessage = '存档的成长进度不一致或无效。';
+      const { points, deliveries, shells, firstFollowUp } = archiveFields(fields.growth,
+        ['points', 'deliveries', 'shells', 'firstFollowUp'], growthMessage);
+      requireArchive(archiveCount(points) && archiveCount(deliveries) && archiveCount(shells)
+        && typeof firstFollowUp === 'boolean' && (!firstFollowUp || deliveries > 0), growthMessage);
+
+      const decorationMessage = '存档的装饰或解锁记录无效。';
+      const { equipped, unlocked } = archiveFields(fields.decorations, ['equipped', 'unlocked'], decorationMessage);
+      const expectedUnlocked = unlockedDecorations(points);
+      requireArchive(Array.isArray(unlocked) && unlocked.length === expectedUnlocked.length
+        && expectedUnlocked.every(decoration => unlocked.includes(decoration)), decorationMessage);
+      requireArchive(equipped === 'none' || ((equipped === 'shell' || equipped === 'star')
+        && expectedUnlocked.includes(equipped)), decorationMessage);
+
+      const speciesMessage = '存档的物种发现记录无效。';
+      requireArchive(Array.isArray(fields.species), speciesMessage);
+      /** @type {ArchiveSighting[]} */
+      const species = [];
+      for (const sighting of fields.species) {
+        const { id, firstSeen, count } = archiveFields(sighting, ['id', 'firstSeen', 'count'], speciesMessage);
+        requireArchive(typeof id === 'string' && Object.hasOwn(speciesCatalog, id), '此存档包含当前版本不支持的物种。');
+        requireArchive(!species.some(record => record.id === id)
+          && archiveDate(firstSeen) && archiveCount(count) && count > 0, speciesMessage);
+        species.push({ id: /** @type {SpeciesId} */ (id), firstSeen, count });
+      }
+
+      const rewards = archiveFields(fields.rewards, ['days', 'deliveries', 'encounters'], '存档的奖励字段无效。');
+      requireArchive(Array.isArray(rewards.days), growthMessage);
+      /** @type {Map<string, ArchiveDay>} */
+      const days = new Map();
+      let awardedDeliveries = 0;
+      let awardedShells = 0;
+      for (const day of rewards.days) {
+        const { date, deliveries: awarded, shellPicked } = archiveFields(day, ['date', 'deliveries', 'shellPicked'], growthMessage);
+        requireArchive(archiveDate(date) && !days.has(date) && archiveCount(awarded) && awarded <= 2
+          && typeof shellPicked === 'boolean', growthMessage);
+        days.set(date, { date, deliveries: awarded, shellPicked });
+        awardedDeliveries += awarded;
+        awardedShells += Number(shellPicked);
+      }
+      const deliveryTokens = archiveTokens(rewards.deliveries);
+      const encounters = archiveTokens(rewards.encounters);
+      requireArchive(deliveryTokens.length === deliveries && awardedDeliveries <= deliveries && awardedShells === shells
+        && points === awardedDeliveries + shells + Number(deliveries > 0) + Number(firstFollowUp), growthMessage);
+      requireArchive(species.reduce((count, sighting) => count + sighting.count, 0) === encounters.length, speciesMessage);
+
+      return {
+        format: growthArchiveFormat, version: growthArchiveVersion, savedAt,
+        growth: { points, deliveries, shells, firstFollowUp },
+        decorations: { equipped, unlocked: expectedUnlocked },
+        species,
+        rewards: { days: [...days.values()], deliveries: deliveryTokens, encounters },
+      };
+    }
+
+    /** @param {string} text */
+    function parseGrowthArchive(text) {
+      /** @type {unknown} */
+      let value;
+      try {
+        value = JSON.parse(text);
+      } catch {
+        throw new GrowthArchiveError('文件不是有效的 JSON，可能已损坏。');
+      }
+      return validateGrowthArchive(value);
+    }
 
     /** @template T @param {IDBRequest<T>} request @returns {Promise<T>} */
     function readGrowthRequest(request) {
@@ -636,15 +783,208 @@ window.__ModuleLoader__.load({
       return { progress: { ...state, shellAvailable: !todayState.shellPicked }, changed };
     }
 
+    const growthDatabaseName = 'whale-express-growth';
+    const archiveBackupKey = 'before-overwrite';
+    const archiveMigrationKey = 'species-and-reward-keys-v1';
+    const growthArchiveStores = ['progress', 'deliveries', 'species', 'encounters', 'archive'];
+    /** @type {Promise<void> | undefined} */
+    let growthDatabaseMigration;
+
+    /** @template T @param {IDBDatabase} db @param {string[]} stores @param {IDBTransactionMode} mode
+     * @param {(tx: IDBTransaction) => Promise<T>} operation @param {IDBTransactionOptions} [options] */
+    async function growthTransaction(db, stores, mode, operation, options) {
+      const tx = db.transaction(stores, mode, options);
+      const committed = new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error ?? new Error('Growth transaction aborted'));
+      });
+      const result = operation(tx).catch(error => {
+        try { tx.abort(); } catch { /* IndexedDB already settled the transaction. */ }
+        throw error;
+      });
+      const [value] = await Promise.all([result, committed]);
+      return value;
+    }
+
+    /** @template T @param {IDBObjectStore} store @returns {Promise<[string, T][]>} */
+    async function growthEntries(store) {
+      const [keys, values] = await Promise.all([
+        readGrowthRequest(store.getAllKeys()),
+        readGrowthRequest(store.getAll()),
+      ]);
+      return keys.map((key, index) => [/** @type {string} */ (key), values[index]]);
+    }
+
+    /** @param {'delivery' | 'encounter'} kind @param {string} key */
+    async function rewardToken(kind, key) {
+      if (!canFingerprintRewards) return key;
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([growthArchiveFormat, kind, key])));
+      return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    }
+
+    /** @param {'delivery' | 'encounter'} kind @param {string[]} keys */
+    async function rewardTokens(kind, keys) {
+      /** @type {string[]} */
+      const tokens = [];
+      // Legacy profiles can have many entries. Hash in batches outside the IndexedDB transaction.
+      for (let i = 0; i < keys.length; i += 256) {
+        tokens.push(...await Promise.all(keys.slice(i, i + 256).map(key => rewardToken(kind, key))));
+      }
+      return tokens;
+    }
+
+    async function readLegacySpecies() {
+      const request = indexedDB.open('whale-express');
+      let missing = false;
+      request.onupgradeneeded = () => {
+        // Avoid creating a legacy database for a fresh profile.
+        missing = true;
+        request.transaction?.abort();
+      };
+      /** @type {IDBDatabase | undefined} */
+      let db;
+      try {
+        db = await readGrowthRequest(request);
+        return await growthTransaction(db, ['species', 'encounters'], 'readonly', async tx => {
+          const [species, encounters] = await Promise.all([
+            /** @type {Promise<[SpeciesId, Sighting][]>} */ (growthEntries(tx.objectStore('species'))),
+            /** @type {Promise<string[]>} */ (readGrowthRequest(tx.objectStore('encounters').getAllKeys())),
+          ]);
+          return { species, encounters };
+        });
+      } catch (error) {
+        if (missing) return { species: [], encounters: [] };
+        throw error;
+      } finally {
+        db?.close();
+      }
+    }
+
+    /** @param {IDBDatabase} db */
+    async function migrateGrowthArchive(db) {
+      const mode = canFingerprintRewards ? true : 'local-keys';
+      const migrated = await growthTransaction(db, ['archive'], 'readonly',
+        async tx => readGrowthRequest(tx.objectStore('archive').get(archiveMigrationKey)));
+      if (migrated === true || migrated === mode) return;
+
+      // In a context without Web Crypto, keep existing rewards usable with local keys.
+      // If crypto becomes available at the same origin, convert both ledgers before enabling archives.
+      const [legacy, deliveryKeys] = await Promise.all([
+        migrated === 'local-keys' ? growthTransaction(db, ['encounters'], 'readonly', async tx => ({
+          species: [],
+          encounters: /** @type {string[]} */ (await readGrowthRequest(tx.objectStore('encounters').getAllKeys())),
+        })) : readLegacySpecies(),
+        growthTransaction(db, ['deliveries'], 'readonly', async tx =>
+          /** @type {Promise<string[]>} */ (readGrowthRequest(tx.objectStore('deliveries').getAllKeys()))),
+      ]);
+      const [deliveries, encounters] = await Promise.all([
+        rewardTokens('delivery', deliveryKeys),
+        rewardTokens('encounter', legacy.encounters),
+      ]);
+      await growthTransaction(db, growthArchiveStores, 'readwrite', async tx => {
+        const archive = tx.objectStore('archive');
+        if (await readGrowthRequest(archive.get(archiveMigrationKey)) !== migrated) return;
+        const deliveryLedger = tx.objectStore('deliveries');
+        const species = tx.objectStore('species');
+        const encounterLedger = tx.objectStore('encounters');
+        deliveryLedger.clear();
+        encounterLedger.clear();
+        for (const token of deliveries) deliveryLedger.add(true, token);
+        for (const [id, sighting] of legacy.species) species.add(sighting, id);
+        for (const token of encounters) encounterLedger.add(true, token);
+        archive.put(mode, archiveMigrationKey);
+      }, { durability: 'strict' });
+    }
+
+    async function openGrowthDatabase() {
+      const request = indexedDB.open(growthDatabaseName, 2);
+      request.onupgradeneeded = event => {
+        const db = request.result;
+        if (event.oldVersion === 0) {
+          growthDatabaseMigration = undefined;
+          db.createObjectStore('progress');
+          db.createObjectStore('deliveries');
+        }
+        db.createObjectStore('species');
+        db.createObjectStore('encounters');
+        db.createObjectStore('archive');
+      };
+      const db = await readGrowthRequest(request);
+      db.onversionchange = () => db.close();
+      try {
+        growthDatabaseMigration ??= migrateGrowthArchive(db).catch(error => {
+          growthDatabaseMigration = undefined;
+          throw error;
+        });
+        await growthDatabaseMigration;
+        return db;
+      } catch (error) {
+        db.close();
+        throw error;
+      }
+    }
+
+    /** @param {IDBTransaction} tx */
+    async function readGrowthArchive(tx) {
+      const [progress, species, deliveryLedger, encounterLedger] = await Promise.all([
+        /** @type {Promise<[string, SavedGrowth | GrowthDay][]>} */ (growthEntries(tx.objectStore('progress'))),
+        /** @type {Promise<[SpeciesId, Sighting][]>} */ (growthEntries(tx.objectStore('species'))),
+        /** @type {Promise<[string, boolean][]>} */ (growthEntries(tx.objectStore('deliveries'))),
+        /** @type {Promise<[string, boolean][]>} */ (growthEntries(tx.objectStore('encounters'))),
+      ]);
+      const saved = progress.find(([key]) => key === 'whale')?.[1];
+      const { points, deliveries, shells, firstFollowUp, equipped } = /** @type {SavedGrowth | undefined} */ (saved) ?? emptyGrowth;
+      return validateGrowthArchive({
+        format: growthArchiveFormat,
+        version: growthArchiveVersion,
+        savedAt: new Date().toISOString(),
+        growth: { points, deliveries, shells, firstFollowUp },
+        decorations: { equipped, unlocked: unlockedDecorations(points) },
+        species: species.map(([id, { firstSeen, count }]) => ({ id, firstSeen, count })),
+        rewards: {
+          days: progress.filter(([key]) => key !== 'whale').map(([date, record]) => {
+            const { deliveries, shellPicked } = /** @type {GrowthDay} */ (record);
+            return { date, deliveries, shellPicked };
+          }),
+          deliveries: deliveryLedger.filter(([, active]) => active === true).map(([token]) => token),
+          encounters: encounterLedger.filter(([, active]) => active === true).map(([token]) => token),
+        },
+      });
+    }
+
+    /** @param {IDBTransaction} tx @param {GrowthArchive} incoming */
+    async function replaceGrowthArchive(tx, incoming) {
+      const backup = await readGrowthArchive(tx);
+      const progress = tx.objectStore('progress');
+      const species = tx.objectStore('species');
+      const deliveries = tx.objectStore('deliveries');
+      const encounters = tx.objectStore('encounters');
+      tx.objectStore('archive').put(backup, archiveBackupKey);
+      progress.clear();
+      progress.put({ ...incoming.growth, equipped: incoming.decorations.equipped }, 'whale');
+      for (const { date, deliveries, shellPicked } of incoming.rewards.days) {
+        progress.put({ deliveries, shellPicked }, date);
+      }
+      species.clear();
+      for (const { id, firstSeen, count } of incoming.species) species.put({ firstSeen, count }, id);
+
+      // Keep previously seen local tokens as replay guards, without counting or exporting them.
+      for (const token of backup.rewards.deliveries) deliveries.put(false, token);
+      for (const token of backup.rewards.encounters) encounters.put(false, token);
+      for (const token of incoming.rewards.deliveries) deliveries.put(true, token);
+      for (const token of incoming.rewards.encounters) encounters.put(true, token);
+    }
+
     function createGrowthStore() {
-      const databaseName = 'whale-express-growth';
-      const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(databaseName);
+      const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(growthDatabaseName);
       /** @type {Set<() => void>} */
       const listeners = new Set();
+      /** @type {Set<() => void>} */
+      const speciesListeners = new Set();
       /** @type {Map<string, GrowthDelivery>} */
       const unsavedDeliveries = new Map();
       /** @type {GrowthSnapshot} */
-      let snapshot = { status: 'loading', progress: { ...emptyGrowth, shellAvailable: false } };
+      let snapshot = { status: 'loading', progress: { ...emptyGrowth, shellAvailable: false }, hasBackup: false };
       let pending = Promise.resolve();
       let disposed = false;
       let dayTimer = 0;
@@ -656,6 +996,10 @@ window.__ModuleLoader__.load({
         for (const listener of listeners) listener();
       }
 
+      function notifySpecies() {
+        for (const listener of speciesListeners) listener();
+      }
+
       /** @param {GrowthChange} [change] */
       function schedule(change) {
         pending = pending.then(async () => {
@@ -663,32 +1007,27 @@ window.__ModuleLoader__.load({
           /** @type {IDBDatabase | undefined} */
           let db;
           try {
-            const request = indexedDB.open(databaseName, 1);
-            request.onupgradeneeded = () => {
-              request.result.createObjectStore('progress');
-              request.result.createObjectStore('deliveries');
-            };
-            db = await readGrowthRequest(request);
+            db = await openGrowthDatabase();
             if (disposed) return;
 
-            const deliveries = [...unsavedDeliveries.values()];
+            const originals = [...unsavedDeliveries.values()];
+            const tokens = await rewardTokens('delivery', originals.map(({ id }) => id));
+            const deliveries = originals.map((delivery, index) => ({ ...delivery, id: tokens[index] }));
             const writable = change !== undefined || deliveries.length > 0;
-            const tx = db.transaction(['progress', 'deliveries'], writable ? 'readwrite' : 'readonly');
-            const complete = new Promise((resolve, reject) => {
-              tx.oncomplete = () => resolve(undefined);
-              tx.onabort = () => reject(tx.error);
-            });
-            const update = updateGrowth(tx, growthDay(Date.now()), deliveries, change).catch(error => {
-              try { tx.abort(); } catch { /* IndexedDB already aborted the transaction. */ }
-              throw error;
-            });
-            const [{ progress, changed }] = await Promise.all([update, complete]);
+            const result = await growthTransaction(db, ['progress', 'deliveries', 'archive'],
+              writable ? 'readwrite' : 'readonly', async tx => {
+                const [updated, backup] = await Promise.all([
+                  updateGrowth(tx, growthDay(Date.now()), deliveries, change),
+                  readGrowthRequest(tx.objectStore('archive').getKey(archiveBackupKey)),
+                ]);
+                return { ...updated, hasBackup: backup !== undefined };
+              });
             // Retain verified writes until commit so focus or the next operation can retry them.
-            for (const { id } of deliveries) unsavedDeliveries.delete(id);
-            publish({ status: 'ready', progress });
-            if (changed && !disposed) channel?.postMessage(null);
+            for (const { id } of originals) unsavedDeliveries.delete(id);
+            publish({ status: 'ready', progress: result.progress, hasBackup: result.hasBackup });
+            if (result.changed && !disposed) channel?.postMessage('growth');
           } catch {
-            publish({ status: 'error', progress: snapshot.progress });
+            publish({ ...snapshot, status: 'error' });
           } finally {
             db?.close();
           }
@@ -704,7 +1043,25 @@ window.__ModuleLoader__.load({
         void schedule();
       }
 
-      if (channel !== undefined) channel.onmessage = refresh;
+      /** @template T @param {string[]} stores @param {IDBTransactionMode} mode
+       * @param {(tx: IDBTransaction) => Promise<T>} operation */
+      async function archiveTransaction(stores, mode, operation) {
+        requireArchive(canFingerprintRewards, archiveSecureContextMessage);
+        await pending;
+        const db = await openGrowthDatabase();
+        try {
+          return await growthTransaction(db, stores, mode, operation, { durability: 'strict' });
+        } finally {
+          db.close();
+        }
+      }
+
+      if (channel !== undefined) {
+        channel.onmessage = ({ data }) => {
+          if (data === 'species' || data === 'archive') notifySpecies();
+          if (data === 'growth' || data === 'archive') refresh();
+        };
+      }
       window.addEventListener('focus', refresh);
       refresh();
       return {
@@ -713,6 +1070,20 @@ window.__ModuleLoader__.load({
         subscribe(listener) {
           listeners.add(listener);
           return () => { listeners.delete(listener); };
+        },
+        /** @param {() => void} listener */
+        subscribeSpecies(listener) {
+          speciesListeners.add(listener);
+          return () => { speciesListeners.delete(listener); };
+        },
+        /** @param {string | null} encounter */
+        async recordSighting(encounter) {
+          const { record, changed } = await loadAndRecordSighting(encounter);
+          if (changed && !disposed) {
+            notifySpecies();
+            channel?.postMessage('species');
+          }
+          return record;
         },
         /** @param {readonly GrowthDelivery[]} deliveries */
         recordDeliveries(deliveries) {
@@ -725,12 +1096,25 @@ window.__ModuleLoader__.load({
         pickShell: () => schedule({ kind: 'shell' }),
         /** @param {Decoration} decoration */
         equip: decoration => schedule({ kind: 'equip', decoration }),
+        readArchive: () => archiveTransaction(growthArchiveStores, 'readonly', readGrowthArchive),
+        readArchiveBackup: () => archiveTransaction(['archive'], 'readonly', async tx =>
+          /** @type {Promise<GrowthArchive | undefined>} */ (readGrowthRequest(tx.objectStore('archive').get(archiveBackupKey)))),
+        /** @param {GrowthArchive} incoming */
+        async replaceArchive(incoming) {
+          await archiveTransaction(growthArchiveStores, 'readwrite', tx => replaceGrowthArchive(tx, incoming));
+          if (!disposed) {
+            notifySpecies();
+            channel?.postMessage('archive');
+            await schedule();
+          }
+        },
         dispose() {
           disposed = true;
           window.clearTimeout(dayTimer);
           window.removeEventListener('focus', refresh);
           channel?.close();
           listeners.clear();
+          speciesListeners.clear();
           unsavedDeliveries.clear();
         },
       };
@@ -1568,7 +1952,6 @@ window.__ModuleLoader__.load({
       ), createElement('span', { 'aria-hidden': 'true' }, '投喂'));
     }
 
-    /** @typedef {{ firstSeen: string, count: number }} Sighting */
     /** @typedef {import('./dsh-contract').SessionBinding['eventSource']} Events */
 
     // The host starts a turn before the first step and keeps its sequence
@@ -1584,47 +1967,33 @@ window.__ModuleLoader__.load({
       return null;
     }
 
-    // Keep the deduplication key and species update atomic across tabs.
-    /** @param {string | null} encounter @returns {Promise<Sighting | undefined>} */
-    function loadAndRecordSighting(encounter) {
-      return new Promise((resolve, reject) => {
-        const request = indexedDB.open('whale-express', 1);
-        request.onupgradeneeded = () => {
-          request.result.createObjectStore('species');
-          request.result.createObjectStore('encounters');
-        };
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => {
-          const db = request.result;
-          const tx = db.transaction(['species', 'encounters'], encounter ? 'readwrite' : 'readonly');
-          db.close();
+    /** @param {string | null} encounter */
+    async function loadAndRecordSighting(encounter) {
+      const token = encounter === null ? null : await rewardToken('encounter', encounter);
+      const db = await openGrowthDatabase();
+      try {
+        return await growthTransaction(db, ['species', 'encounters'], token ? 'readwrite' : 'readonly', async tx => {
           const species = tx.objectStore('species');
           const encounters = tx.objectStore('encounters');
-          const lookup = species.get('shoal');
-          /** @type {Sighting | undefined} */
-          let record;
-          lookup.onsuccess = () => {
-            record = lookup.result;
-            if (!encounter) return;
-            const seen = encounters.getKey(encounter);
-            seen.onsuccess = () => {
-              if (seen.result !== undefined) return;
-              record = {
-                firstSeen: record?.firstSeen ?? new Date().toLocaleDateString('sv-SE'),
-                count: (record?.count ?? 0) + 1,
-              };
-              encounters.add(true, encounter);
-              species.put(record, 'shoal');
-            };
+          const record = /** @type {Sighting | undefined} */ (await readGrowthRequest(species.get('shoal')));
+          if (token === null || await readGrowthRequest(encounters.getKey(token)) !== undefined) {
+            return { record, changed: false };
+          }
+          const updated = {
+            firstSeen: record?.firstSeen ?? growthDay(Date.now()),
+            count: (record?.count ?? 0) + 1,
           };
-          tx.oncomplete = () => resolve(record);
-          tx.onabort = () => reject(tx.error);
-        };
-      });
+          encounters.add(true, token);
+          species.put(updated, 'shoal');
+          return { record: updated, changed: true };
+        });
+      } finally {
+        db.close();
+      }
     }
 
-    /** @param {{ sessionId: string, events: Events, active: boolean }} props */
-    function FishGuide({ sessionId, events, active }) {
+    /** @param {{ sessionId: string, events: Events, active: boolean, growth: ReturnType<typeof createGrowthStore> }} props */
+    function FishGuide({ sessionId, events, active, growth }) {
       const dialog = useRef(/** @type {HTMLDialogElement | null} */ (null));
       const [record, setRecord] = useState(() => /** @type {Sighting | undefined | null | 'loading'} */ ('loading'));
       const turn = useSyncExternalStore(
@@ -1633,26 +2002,30 @@ window.__ModuleLoader__.load({
       );
       useEffect(() => {
         let disposed = false;
+        let request = 0;
         /** @param {string | null} encounter */
         async function refresh(encounter) {
+          const current = ++request;
           try {
-            const saved = await loadAndRecordSighting(encounter);
-            if (!disposed) setRecord(saved);
+            const saved = await growth.recordSighting(encounter);
+            if (!disposed && current === request) setRecord(saved);
           } catch {
-            if (!disposed) setRecord(null);
+            if (!disposed && current === request) setRecord(null);
           }
         }
         const reload = () => { void refresh(null); };
+        const unsubscribeSpecies = growth.subscribeSpecies(reload);
         void refresh(turn === null ? null : JSON.stringify([sessionId, turn]));
         window.addEventListener('focus', reload);
         const guide = dialog.current;
         guide?.addEventListener('toggle', reload);
         return () => {
           disposed = true;
+          unsubscribeSpecies();
           window.removeEventListener('focus', reload);
           guide?.removeEventListener('toggle', reload);
         };
-      }, [sessionId, turn]);
+      }, [sessionId, turn, growth]);
 
       function play() {
         const fish = dialog.current?.querySelector('svg');
@@ -1673,13 +2046,13 @@ window.__ModuleLoader__.load({
         createElement('button', {
           type: 'button', className: 'whale-guide-open', 'aria-haspopup': 'dialog',
           onClick: () => dialog.current?.showModal(),
-        }, sighting ? '图鉴 · 海蓝鱼' : '生物图鉴'),
+        }, sighting ? '图鉴 · ' + speciesCatalog.shoal.name : '生物图鉴'),
         createElement('dialog', { ref: dialog, className: 'whale-guide', 'aria-label': '生物图鉴' },
           createElement('header', null, createElement('strong', null, '生物图鉴'),
             createElement('button', { type: 'button', onClick: () => dialog.current?.close() }, '关闭图鉴')),
           sighting ? createElement('article', null,
-            createElement('svg', { viewBox: '-25 -11 46 22', role: 'img', 'aria-label': '海蓝鱼' }, fishArt('guide', 0)),
-            createElement('header', null, createElement('strong', null, '海蓝鱼 · 常见'),
+            createElement('svg', { viewBox: '-25 -11 46 22', role: 'img', 'aria-label': speciesCatalog.shoal.name }, fishArt('guide', 0)),
+            createElement('header', null, createElement('strong', null, speciesCatalog.shoal.name + ' · ' + speciesCatalog.shoal.rarity),
               createElement('button', { type: 'button', onClick: play }, '逗逗它')),
             createElement('p', null, '鱼的侧线能感知水流变化。邻居一转弯，身边的鱼就能察觉，整群鱼也能很快跟着转向。'),
             createElement('p', null, '首次发现 ' + sighting.firstSeen + ' · 发现次数 ' + sighting.count))
@@ -1900,6 +2273,19 @@ window.__ModuleLoader__.load({
       .whale-express-wardrobe li { display: flex; align-items: center; gap: 0.5rem; margin-block: 0.35rem; }
       .whale-express-wardrobe button[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
       .whale-express-wardrobe button:disabled { opacity: 0.65; cursor: default; }
+      .whale-express-archive {
+        margin-top: 0.75rem;
+        padding-top: 0.65rem;
+        border-top: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+      }
+      .whale-express-archive-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.5rem 0; }
+      .whale-express-archive-preview {
+        margin: 0.65rem 0;
+        padding: 0.65rem;
+        border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+        border-radius: 0.5rem;
+      }
+      .whale-express-archive p:empty { margin: 0; }
       .whale-express-ocean {
         --whale-back-light: light-dark(#80adbf, #79b6f0);
         --whale-back: light-dark(#467ea3, #385eb5);
@@ -2395,8 +2781,124 @@ window.__ModuleLoader__.load({
 
     const decorationNames = { none: '不佩戴', shell: '贝壳徽章', star: '海星发夹' };
 
+    /** @param {GrowthArchive} archive @param {boolean} backup */
+    function downloadGrowthArchive(archive, backup) {
+      const type = 'application/json';
+      let file = new Blob([JSON.stringify(archive, null, 2) + '\n'], { type });
+      if (file.size > growthArchiveMaxBytes) file = new Blob([JSON.stringify(archive)], { type });
+      requireArchive(file.size <= growthArchiveMaxBytes, '当前存档超过 32 MB，无法生成可导入的文件。');
+      const link = document.createElement('a');
+      const url = URL.createObjectURL(file);
+      const stamp = archive.savedAt.slice(0, 19).replaceAll(':', '-');
+      link.href = url;
+      link.download = 'whale-express-' + (backup ? 'backup-' : '') + stamp + '.json';
+      document.body.append(link);
+      try {
+        link.click();
+      } finally {
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      }
+    }
+
+    /** @param {{ archive: GrowthArchive }} props */
+    function GrowthArchivePreview({ archive }) {
+      const { points, deliveries, shells, firstFollowUp } = archive.growth;
+      const { equipped, unlocked } = archive.decorations;
+      return createElement('div', { className: 'whale-express-archive-preview', role: 'group', 'aria-label': '待导入的成长存档' },
+        createElement('strong', null, '待导入的成长存档'),
+        createElement('p', null, '格式版本 ' + archive.version + ' · 保存时间 ' + new Date(archive.savedAt).toLocaleString('zh-CN')),
+        createElement('p', null, '成长值 ' + points + ' · 已送达 ' + deliveries + ' 封 · 贝壳 ' + shells + ' 枚'),
+        createElement('p', null, '已达成成就　' + (
+          firstFollowUp ? '第一封信、本轮续信' : deliveries > 0 ? '第一封信' : '暂无')),
+        createElement('p', null, '当前装饰　' + decorationNames[equipped]),
+        createElement('p', null, '已解锁装饰　' + (unlocked.map(decoration => decorationNames[decoration]).join('、') || '暂无')),
+        createElement('strong', null, '物种发现'),
+        archive.species.length === 0 ? createElement('p', null, '暂无发现')
+          : createElement('ul', null, ...archive.species.map(({ id, firstSeen, count }) => createElement('li', { key: id },
+            speciesCatalog[id].name + ' · 首次发现 ' + firstSeen + ' · ' + count + ' 次'))),
+        createElement('p', null, '确认后将覆盖本机成长和图鉴。本机保留最近一次覆盖前的备份。'));
+    }
+
+    /** @param {{ growth: ReturnType<typeof createGrowthStore>, ready: boolean, hasBackup: boolean }} props */
+    function GrowthArchiveControls({ growth, ready, hasBackup }) {
+      const input = useRef(/** @type {HTMLInputElement | null} */ (null));
+      const occupied = useRef(false);
+      const [busy, setBusy] = useState(() => false);
+      const [archive, setArchive] = useState(() => /** @type {GrowthArchive | null} */ (null));
+      const [notice, setNotice] = useState(() => '');
+
+      /** @param {() => Promise<void>} action @param {string} failure @param {string} [failureSuffix] */
+      async function run(action, failure, failureSuffix = '') {
+        if (occupied.current) return;
+        occupied.current = true;
+        setBusy(true);
+        setNotice('');
+        try {
+          await action();
+        } catch (error) {
+          setNotice((error instanceof GrowthArchiveError ? error.message : failure) + failureSuffix);
+        } finally {
+          occupied.current = false;
+          setBusy(false);
+        }
+      }
+
+      /** @param {boolean} backup */
+      function save(backup) {
+        void run(async () => {
+          const saved = await (backup ? growth.readArchiveBackup() : growth.readArchive());
+          requireArchive(saved !== undefined, '本机还没有覆盖前备份。');
+          downloadGrowthArchive(saved, backup);
+          setNotice(backup ? '已开始下载覆盖前备份。' : '已开始下载成长存档。');
+        }, '无法导出存档，请检查站点存储权限后重试。');
+      }
+
+      /** @param {{ currentTarget: HTMLInputElement }} event */
+      function selectFile(event) {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = '';
+        if (file === undefined) return;
+        void run(async () => {
+          setArchive(null);
+          requireArchive(file.size <= growthArchiveMaxBytes, '存档文件超过 32 MB。');
+          setArchive(parseGrowthArchive(await file.text()));
+          setNotice('存档已通过校验，等待确认。');
+        }, '无法读取文件。', '现有进度已保留。');
+      }
+
+      function cancel() {
+        setArchive(null);
+        setNotice('已取消覆盖，现有进度已保留。');
+      }
+
+      function confirm() {
+        if (archive === null) return;
+        void run(async () => {
+          await growth.replaceArchive(archive);
+          setArchive(null);
+          setNotice('成长存档已导入。可下载覆盖前备份。');
+        }, '无法保存导入结果，请检查站点存储后重试。', '现有进度已保留。');
+      }
+
+      return createElement('div', { className: 'whale-express-archive' },
+        !canFingerprintRewards ? createElement('p', null, archiveSecureContextMessage) : null,
+        createElement('strong', null, '本地成长存档'),
+        createElement('div', { className: 'whale-express-archive-actions' },
+          createElement('button', { type: 'button', disabled: !canFingerprintRewards || !ready || busy, onClick: () => save(false) }, '导出成长存档'),
+          createElement('button', { type: 'button', disabled: !canFingerprintRewards || !ready || busy, onClick: () => input.current?.click() }, '导入成长存档'),
+          hasBackup ? createElement('button', { type: 'button', disabled: !canFingerprintRewards || busy, onClick: () => save(true) }, '下载覆盖前备份') : null,
+          createElement('input', { ref: input, type: 'file', accept: '.json,application/json', hidden: true, onChange: selectFile })),
+        archive === null ? null : createElement('div', null,
+          createElement(GrowthArchivePreview, { archive }),
+          createElement('div', { className: 'whale-express-archive-actions' },
+            createElement('button', { type: 'button', disabled: busy, onClick: cancel }, '取消覆盖'),
+            createElement('button', { type: 'button', disabled: !ready || busy, onClick: confirm }, '确认覆盖'))),
+        createElement('p', { role: 'status', 'aria-atomic': 'true' }, busy ? '正在处理成长存档…' : notice || null));
+    }
+
     /** @param {{ snapshot: GrowthSnapshot, growth: ReturnType<typeof createGrowthStore> }} props */
-    function Wardrobe({ snapshot: { status, progress }, growth }) {
+    function Wardrobe({ snapshot: { status, progress, hasBackup }, growth }) {
       const panelId = useId();
       const ready = status === 'ready';
       const { points, deliveries, shells, firstFollowUp, equipped, shellAvailable } = progress;
@@ -2437,7 +2939,8 @@ window.__ModuleLoader__.load({
               createElement('li', null, `本轮续信 · ${firstFollowUp ? '已达成' : '等待送达同轮的后续步骤'}`)),
             createElement('strong', null, '装饰'),
             createElement('ul', null, option('none'), option('shell'), option('star')))
-            : createElement('p', { role: 'status' }, status === 'loading' ? '正在读取成长存档…' : '暂时无法保存成长，请检查站点存储权限。')));
+            : createElement('p', { role: 'status' }, status === 'loading' ? '正在读取成长存档…' : '暂时无法保存成长，请检查站点存储权限。'),
+          createElement(GrowthArchiveControls, { growth, ready, hasBackup })));
     }
 
     /** @param {{ since: number }} props */
@@ -2489,7 +2992,7 @@ window.__ModuleLoader__.load({
       receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
       showLetters ? createElement(LetterList, { ...mailbox, selected, closeLetter, detailId }) : null,
       view.running ? createElement(OceanScene, { key: sceneId, statusRef }) : null,
-      sessionId !== undefined && events !== undefined ? createElement(FishGuide, { sessionId, events, active: view.running }) : null);
+      sessionId !== undefined && events !== undefined ? createElement(FishGuide, { sessionId, events, active: view.running, growth }) : null);
     }
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
