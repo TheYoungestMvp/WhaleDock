@@ -43,6 +43,12 @@ dsh --profile web --patch $whalePatch
 
 成长值达到 2 点解锁贝壳徽章，达到 4 点解锁海星发夹。装饰可以随时摘下或更换，无需消耗成长值。成长和穿戴保存在浏览器 IndexedDB，同一浏览器配置和同一 DSH 站点地址下的会话共享。重启后使用相同的协议、主机名和端口即可恢复。清除站点数据会移除拾贝和穿戴记录。此后打开原有会话，DSH 仍可核实的送达记录会重新计入成长。
 
+任务等待期间，点击海面任意位置可投喂，鱼群会向饵料游近、聚集并散开。用 Tab 聚焦「投喂鱼群」，再按 Enter 或空格可在海面中央投喂。海面跟随 DSH 配色。开启系统的减少动态效果后，海面静止，仍会显示投喂位置。
+
+从原生输入框提交消息，任务开始、鱼群出现时就能发现海蓝鱼。点击输入框上方的「图鉴」可查看它的首次发现日期、发现次数和稀有度。切换 DSH 浅色与深色主题可查看两种形态，点击「逗逗它」可让它游近再游回。任务结束后也能打开图鉴。
+
+每个会话的同一轮任务只计一次发现。收藏保存在当前浏览器的 IndexedDB 中，同一浏览器配置和同一 DSH 站点地址下的会话共享进度。重启后请使用相同的协议、主机名和端口。清除该站点的数据会清空收藏。
+
 ## 卸载与重装
 
 停止用上述命令启动的 DSH Web 进程，再用同一配置运行 `dsh --profile web`。原生输入和历史仍由 DSH 管理。重装时重新加上同一个 `--patch $whalePatch` 参数。由配置管理器加载包时，对应的包级补丁为 `cordis.patch.yml`。
@@ -58,3 +64,5 @@ npm pack --dry-run
 工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #6 双主题与受理动作](docs/acceptance-issue-6.md) · [Issue #7 多条待发送消息追踪](docs/acceptance-issue-7.md) · [Issue #8 送达邮戳与同批回执](docs/acceptance-issue-8.md) · [Issue #9 消息退回与断线恢复](docs/acceptance-issue-9.md) · [Issue #11 一鲸多瓶投递](docs/acceptance-issue-11.md)
 
 [Issue #20 气泡与小鲸鱼互动](docs/acceptance-issue-20.md) · [Issue #22 贝壳、成就与个性化装饰](docs/acceptance-issue-22.md)
+
+[Issue #19 鱼群与投喂](docs/acceptance-issue-19.md) · [Issue #21 第一张生物图鉴与跨会话收藏](docs/acceptance-issue-21.md)
