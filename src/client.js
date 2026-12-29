@@ -2,7 +2,7 @@
 window.__ModuleLoader__.load({
   id: 'whale-express',
   factory(loadModule) {
-    const { createElement, useEffect, useId, useState, useSyncExternalStore } = loadModule('react');
+    const { createElement, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } = loadModule('react');
 
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').SessionSnapshot>} SessionSource */
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').InputState>} InputSource */
@@ -520,14 +520,16 @@ window.__ModuleLoader__.load({
     /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, postmark?: Postmark, seq?: number, claim?: number, returned?: number, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
     /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', lastStatus?: 'queued' | 'claimed' | 'accepted', returned?: number, admissionTime?: number, observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, actions?: string }} Letter */
     /** @typedef {'collect' | 'deliver' | 'return'} CourierMotion */
-    /** @typedef {{ kind: CourierMotion, seq: number, step?: string, ids: string[] }} MotionCue */
-    /** @typedef {MotionCue & { beat: number }} CourierAction */
+    /** @typedef {({ kind: 'deliver', step: string } | { kind: 'collect' | 'return', step?: undefined }) & { seq: number, ids: string[] }} MotionCue */
+    /** @typedef {MotionCue & { beat: number, startedAt: number }} CourierAction */
     /** @typedef {{ letters: Letter[], reconciling: boolean, partial: boolean, action?: CourierAction }} Mailbox */
 
     const courierDuration = { collect: 1600, deliver: 1200, return: 1000 };
+    const courierStatus = { collect: 'claimed', return: 'queued' };
 
-    /** @param {Letter[]} letters @param {ReadonlyMap<string, InboxRecord>} known @param {number} through */
-    function newestMotion(letters, known, through) {
+    /** @param {Letter[]} letters @param {ReadonlyMap<string, InboxRecord>} known @param {number} through
+     * @param {ReadonlySet<string>} playedDeliveries @param {string | undefined} activeDelivery */
+    function newestMotion(letters, known, through, playedDeliveries, activeDelivery) {
       /** @type {MotionCue[]} */
       const cues = [];
       for (const letter of letters) {
@@ -535,10 +537,13 @@ window.__ModuleLoader__.load({
         const postmark = letter.postmark;
         const claim = known.get(letter.id)?.claim;
         if (postmark !== undefined && postmark.seq > through) {
-          cues.push({ kind: 'deliver', seq: postmark.seq, step: stepKey(postmark), ids: [letter.id] });
-        } else if (letter.status === 'claimed' && claim !== undefined && claim > through) {
+          const step = stepKey(postmark);
+          if (step === activeDelivery || !playedDeliveries.has(step)) {
+            cues.push({ kind: 'deliver', seq: postmark.seq, step, ids: [letter.id] });
+          }
+        } else if (letter.status === courierStatus.collect && claim !== undefined && claim > through) {
           cues.push({ kind: 'collect', seq: claim, ids: [letter.id] });
-        } else if (letter.status === 'queued' && letter.returned !== undefined && letter.returned > through) {
+        } else if (letter.status === courierStatus.return && letter.returned !== undefined && letter.returned > through) {
           cues.push({ kind: 'return', seq: letter.returned, ids: [letter.id] });
         }
       }
@@ -713,10 +718,16 @@ window.__ModuleLoader__.load({
       let disposed = false;
       let motionThrough = -1;
       let beat = 0;
+      /** @type {Set<string>} */
+      const playedDeliveries = new Set();
       /** @type {CourierAction | undefined} */
       let action;
       /** @type {ReturnType<typeof setTimeout> | undefined} */
       let motionTimer;
+
+      function notify() {
+        for (const listener of listeners) listener();
+      }
 
       function clearMotion() {
         clearTimeout(motionTimer);
@@ -724,14 +735,16 @@ window.__ModuleLoader__.load({
         action = undefined;
       }
 
-      /** @param {Letter[]} letters @param {boolean} current */
-      function updateMotion(letters, current) {
+      /** @param {Letter[]} letters @param {boolean} current @param {boolean} synchronized */
+      function updateMotion(letters, current, synchronized) {
         if (!current) {
           clearMotion();
           motionThrough = fold.journalSeq;
           return;
         }
-        const cue = newestMotion(letters, known, motionThrough);
+        const now = performance.now();
+        if (action !== undefined && now - action.startedAt >= courierDuration[action.kind]) clearMotion();
+        const cue = newestMotion(letters, known, motionThrough, playedDeliveries, action?.step);
         if (cue !== undefined) {
           motionThrough = cue.seq;
           // One delivery can arrive in several frames for the same turn and step.
@@ -740,14 +753,21 @@ window.__ModuleLoader__.load({
             return;
           }
           clearMotion();
-          action = { ...cue, beat: ++beat };
+          if (cue.kind === 'deliver') playedDeliveries.add(cue.step);
+          action = { ...cue, beat: ++beat, startedAt: now };
           motionTimer = setTimeout(() => {
             clearMotion();
-            schedule();
+            mailbox = { ...mailbox, action: undefined };
+            notify();
           }, courierDuration[cue.kind]);
         } else if (action?.kind === 'collect' || action?.kind === 'return') {
-          const expected = action.kind === 'collect' ? 'claimed' : 'queued';
-          if (!letters.some(letter => letter.status === expected && action?.ids.includes(letter.id))) clearMotion();
+          const expected = courierStatus[action.kind];
+          const actors = new Set(action.ids);
+          // While the streams are catching up, only a matching journal transition can displace a confirmed actor.
+          const ids = letters.filter(({ id, status }) => actors.has(id) && (status === expected
+            || (!synchronized && status === 'unknown' && fold.records.get(id)?.status === expected))).map(({ id }) => id);
+          if (ids.length === 0) clearMotion();
+          else if (ids.length !== action.ids.length) action = { ...action, ids };
         }
       }
 
@@ -875,14 +895,14 @@ window.__ModuleLoader__.load({
             status: awaitingInbox ? 'accepted' : 'unknown', lastStatus: awaitingInbox ? undefined : 'accepted',
           });
         }
-        updateMotion(next, current);
+        updateMotion(next, current, synchronized);
         const updated = {
           letters: next, reconciling: !current || (projectionSeq !== undefined && !synchronized),
           partial: eventSource.getSnapshot().hasMore, action,
         };
         if (JSON.stringify(updated) === JSON.stringify(mailbox)) return;
         mailbox = updated;
-        for (const listener of listeners) listener();
+        notify();
       }
 
       function schedule() {
@@ -986,12 +1006,13 @@ window.__ModuleLoader__.load({
     }
 
     /** @param {Letter} letter @param {number} now */
-    function renderLetter(letter, now, expanded = false) {
+    function renderLetter(letter, now, { expanded = false, stamp = true } = {}) {
       const { id, target, text, status, lastStatus, returned, admissionTime, postmark, responseConfirmed, observedAt, waitMs, requestId, actions } = letter;
       const active = status === 'queued' || status === 'claimed';
       const wait = waitMs !== undefined ? `入队至写入 ${waitMs} ms`
         : active && observedAt !== undefined ? `距本页首次观察约 ${Math.floor(Math.max(0, now - observedAt) / 1000)} 秒` : '等待时间未知';
       const destination = target === undefined ? undefined : target === 'next-step' ? '本轮下一步' : '下一轮';
+      const written = postmark === undefined ? undefined : `已写入${stepLabel(postmark)}`;
       return createElement(expanded ? 'article' : 'li', {
         key: `letter:${id}`, 'data-whale-letter': expanded ? undefined : id,
         'data-whale-open-letter': expanded ? id : undefined, 'data-whale-request': requestId,
@@ -1003,8 +1024,8 @@ window.__ModuleLoader__.load({
           : { textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' },
       }, text), createElement('div', null,
         destination === undefined ? null : `${destination} · `,
-        postmark === undefined ? letterStatus[status]
-          : createElement('strong', { 'data-whale-postmark': true }, `邮戳 · 已写入${stepLabel(postmark)}`),
+        written === undefined ? letterStatus[status] : stamp
+          ? createElement('strong', { 'data-whale-postmark': true }, `邮戳 · ${written}`) : written,
         ` · ${wait}`,
         returned === undefined ? null : ' · 曾退回队列',
         returned !== undefined && active && admissionTime !== undefined
@@ -1018,6 +1039,8 @@ window.__ModuleLoader__.load({
     function LetterList({ letters, reconciling, partial, selected, closeLetter, detailId }) {
       const [open, setOpen] = useState(() => false);
       const [now, setNow] = useState(() => performance.now());
+      /** @param {Letter} letter */
+      const renderRow = letter => renderLetter(letter, now, { stamp: open || letter.id !== selected?.id });
       const ticking = selected?.status === 'queued' || selected?.status === 'claimed'
         || (open && letters.some(({ status }) => status === 'queued' || status === 'claimed'));
       useEffect(() => {
@@ -1030,7 +1053,7 @@ window.__ModuleLoader__.load({
         id: detailId, className: 'whale-express-open-letter', 'aria-label': '瓶中信件',
       }, createElement('button', {
         type: 'button', className: 'whale-express-close-letter', 'aria-label': '关闭瓶中信件', onClick: closeLetter,
-      }, '×'), renderLetter(selected, now, true)), createElement('details', {
+      }, '×'), renderLetter(selected, now, { expanded: true, stamp: !open })), createElement('details', {
         'data-whale-letters': true, 'data-whale-reconciling': reconciling ? true : undefined, open,
       }, createElement('summary', {
         onClick(/** @type {{ preventDefault(): void }} */ event) {
@@ -1042,12 +1065,12 @@ window.__ModuleLoader__.load({
       createElement('ol', { style: { maxHeight: '11rem', overflowY: 'auto', margin: '0.35rem 0', paddingInlineStart: '1.6rem' } },
         ...groupLetters(letters).map(group => {
           const [first] = group;
-          if (group.length === 1 || first.postmark === undefined) return renderLetter(first, now);
+          if (group.length === 1 || first.postmark === undefined) return renderRow(first);
           const key = stepKey(first.postmark);
           return createElement('li', {
             key: `batch:${key}`, 'data-whale-batch': key, style: { paddingBlock: '0.25rem' },
           }, createElement('strong', null, `同批回执 · ${stepLabel(first.postmark)} · ${group.length} 封`),
-          createElement('ol', { style: { paddingInlineStart: '1.2rem' } }, ...group.map(letter => renderLetter(letter, now))));
+          createElement('ol', { style: { paddingInlineStart: '1.2rem' } }, ...group.map(renderRow)));
         }))));
     }
 
@@ -1183,10 +1206,10 @@ window.__ModuleLoader__.load({
       }
       .whale-express-art .mouth { transform-origin: 86px 32px; }
       [data-whale-ocean]:has([data-whale-bottle]):not([data-whale-action]) .letter { opacity: 0; }
-      [data-whale-express="submitting"] :where([data-whale-ocean]:not([data-whale-action])) .courier {
+      [data-whale-submit-motion="submitting"] .courier {
         animation: whale-express-submit 500ms ease-out both;
       }
-      [data-whale-express="accepted"] :where([data-whale-ocean]:not([data-whale-action])) .courier {
+      [data-whale-submit-motion="accepted"] .courier {
         animation: whale-express-accept 1150ms ease-in-out both;
       }
       [data-whale-bottle-motion="deliver"] { color: light-dark(#815024, #ffe4a2); }
@@ -1381,21 +1404,49 @@ window.__ModuleLoader__.load({
       });
     }
 
-    /** @param {{ letters: Letter[], action?: CourierAction, selectedId?: string, detailId: string, selectLetter: (id: string) => void }} props */
-    function CourierScene({ letters, action, selectedId, detailId, selectLetter }) {
-      const movingStatus = action === undefined ? undefined : { collect: 'claimed', deliver: 'delivered', return: 'queued' }[action.kind];
+    /** @param {{ letters: Letter[], action?: CourierAction, receipt: Receipt, selectedId?: string, detailId: string, selectLetter: (id: string) => void }} props */
+    function CourierScene({ letters, action, receipt, selectedId, detailId, selectLetter }) {
+      const ocean = useRef(/** @type {HTMLDivElement | null} */ (null));
+      const submission = receipt?.stage === 'accepted' ? receipt.evidence
+        : receipt?.stage === 'submitting' ? receipt : undefined;
+      const previousSubmission = useRef(/** @type {typeof submission} */ (undefined));
+      const stage = receipt?.stage;
+      useLayoutEffect(() => {
+        const scene = ocean.current;
+        if (scene === null) return;
+        const fresh = submission !== previousSubmission.current;
+        previousSubmission.current = submission;
+        if (action !== undefined) {
+          delete scene.dataset.whaleSubmitMotion;
+          // A bottle that joins an active delivery uses the same document timeline as the whale.
+          for (const animation of scene.getAnimations({ subtree: true })) {
+            if (animation instanceof CSSAnimation && animation.animationName.startsWith('whale-express-motion-')) {
+              animation.startTime = action.startedAt;
+            }
+          }
+        } else if (submission === undefined) {
+          delete scene.dataset.whaleSubmitMotion;
+        } else if (fresh && (stage === 'submitting' || stage === 'accepted')) {
+          if (scene.dataset.whaleSubmitMotion === stage) {
+            // React can commit two accepted submissions without painting the intermediate sending phase.
+            delete scene.dataset.whaleSubmitMotion;
+            scene.getAnimations({ subtree: true });
+          }
+          scene.dataset.whaleSubmitMotion = stage;
+        }
+      }, [action, stage, submission]);
       const actors = new Set(action?.ids);
       const bottles = letters.filter(({ id, status, target, lastStatus }) => status === 'queued' || status === 'claimed'
         || (status === 'unknown' && target !== undefined && lastStatus !== 'accepted')
         || (status === 'delivered' && action?.kind === 'deliver' && actors.has(id)));
       return createElement('div', {
-        'data-whale-ocean': true, 'data-whale-action': action?.kind, 'data-whale-action-step': action?.step,
+        ref: ocean, 'data-whale-ocean': true, 'data-whale-action': action?.kind, 'data-whale-action-step': action?.step,
         'data-whale-action-beat': action === undefined ? undefined : action.beat % 2,
       }, createElement(Courier, {}),
         bottles.length === 0 ? null : createElement('div', { className: 'whale-express-bottles' },
           ...bottles.map(({ id, status, target, text }, index) => createElement('button', {
             key: id, type: 'button', 'data-whale-bottle': id, 'data-whale-status': status, 'data-whale-target': target,
-            'data-whale-bottle-motion': status === movingStatus && actors.has(id) ? action?.kind : undefined,
+            'data-whale-bottle-motion': actors.has(id) ? action?.kind : undefined,
             'aria-label': `${target === 'next-step' ? '本轮插话' : '下一轮'}漂流瓶 ${index + 1} · ${letterStatus[status]} · ${text.slice(0, 40)}`,
             'aria-expanded': selectedId === id, 'aria-controls': selectedId === id ? detailId : undefined,
             onClick: () => selectLetter(id),
@@ -1435,7 +1486,7 @@ window.__ModuleLoader__.load({
         },
       }, createElement('div', { className: 'whale-express-receipt-row' },
         receipts === undefined ? null : createElement(CourierScene, {
-          letters: mailbox?.letters ?? [], action: mailbox?.action, selectedId: selected?.id, detailId,
+          letters: mailbox?.letters ?? [], action: mailbox?.action, receipt, selectedId: selected?.id, detailId,
           selectLetter: id => setSelection(id === selected?.id ? null : { source: letterSource, id }),
         }),
         createElement('div', null,

@@ -162,6 +162,8 @@ interface ReactExports {
   useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
   useState<T>(initial: () => T): [T, (value: T) => void];
   useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
+  useLayoutEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
+  useRef<T>(initial: T): { current: T };
 }
 
 declare global {
