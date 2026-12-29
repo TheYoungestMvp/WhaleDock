@@ -29,6 +29,10 @@ interface EffectScope {
   effect(start: () => () => void): () => void;
 }
 
+type RemoteResult<T> = { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: { readonly code: string } };
+type AcceptedCommand = RemoteResult<{ readonly accepted: true }>;
+
 export interface SessionBinding {
   readonly ctx: EffectScope;
   readonly session: Observable<SessionSnapshot> & {
@@ -36,6 +40,7 @@ export interface SessionBinding {
     cancel(): Promise<{ readonly ok: true; readonly value: { readonly accepted: true } } | { readonly ok: false }>;
     readonly projections: {
       faceOf(key: 'inbox'): Observable<Inbox | undefined>;
+      faceOf(key: 'subagentCatalog'): Observable<readonly SubagentCatalogEntry[] | undefined>;
       seqOf(key: 'inbox'): number | undefined;
     };
   };
@@ -199,8 +204,21 @@ type AttemptFrame =
   | { readonly type: 'chunk'; readonly attemptId: string; readonly time: number; readonly chunk: ModelChunk }
   | { readonly type: 'end'; readonly attemptId: string; readonly outcome: { readonly kind: 'abandoned' } | { readonly kind: 'committed'; readonly seq: number } };
 
+interface FollowProjections {
+  readonly values: {
+    readonly subagent?: { readonly seq: number } | null;
+    readonly subagentTiming?: {
+      readonly active?: { readonly since: number };
+      readonly lastTurnCompleted?: boolean;
+      readonly lastTurnEndedAt?: number;
+    };
+  };
+}
+
 type FollowFrame =
-  | { readonly type: 'snapshot'; readonly hasMore: boolean; readonly records: readonly { readonly event: SessionEvent }[]; readonly assistantStream?: { readonly activeAttempt?: AttemptOpening & { readonly stream: readonly StreamRecord[] } } }
+  | { readonly type: 'snapshot'; readonly hasMore: boolean; readonly records: readonly { readonly event: SessionEvent }[];
+    readonly projections: FollowProjections;
+    readonly assistantStream?: { readonly activeAttempt?: AttemptOpening & { readonly stream: readonly StreamRecord[] } } }
   | { readonly type: 'event'; readonly event: SessionEvent }
   | { readonly type: 'assistant-stream'; readonly frame: AttemptFrame };
 
@@ -213,29 +231,54 @@ interface SubagentAddress {
 
 export type SessionAddress = { readonly kind: 'session'; readonly sessionId: string } | SubagentAddress;
 
+export interface SubagentCatalogEntry {
+  readonly id: string;
+  readonly mode: SubagentAddress['mode'] | 'external';
+  readonly label?: string;
+  readonly name?: string;
+}
+
+export interface JobRow {
+  readonly id: string;
+  readonly label: string;
+  readonly owner?: string;
+  readonly status: 'running' | 'stopping' | 'completed' | 'killed' | 'failed';
+}
+
+export type TaskAction = 'session/follow' | 'session/cancel' | 'session/projections' | 'job/list' | 'job/kill' | 'subagents/interruptByUser';
+
 export interface ClientContext extends EffectScope {
   on(event: 'connection/reset', listener: () => void): () => void;
   readonly sessions: { binding(id: string): SessionBinding | undefined };
+  readonly uiSession: {
+    whenAccess(sessionId: string, action: TaskAction, callback: () => () => void): () => void;
+  };
   readonly connection: {
     readonly state: Observable<'connected' | 'connecting' | 'disconnected' | undefined>;
     readonly generation: Observable<{ readonly id: number } | undefined>;
     readonly rpc: { call(channel: '/whale-express', endpoint: 'queue', payload: QueueRequest, signal: AbortSignal): Promise<RpcResult> };
   };
-  readonly uiSession: { whenAccess(sessionId: string, action: 'session/follow', callback: () => () => void): () => void };
-  readonly remote: { readonly session: {
-    projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<
-      | { readonly ok: false }
-      | { readonly ok: true; readonly value: null
-        | { readonly kind: 'migration-required' }
-        | { readonly kind: 'sequenced'; readonly asOfSeq: number; readonly values: { readonly inbox?: Inbox } } }
-    >;
-    follow(request: {
-      readonly address: SessionAddress;
-      readonly assistantStream: true;
-      readonly maxMessages: number;
-      readonly turnWindow: { readonly minMessages: number; readonly minTurns: number };
-    }, signal: AbortSignal): AsyncIterable<FollowFrame>;
-  } };
+  readonly remote: {
+    readonly job: {
+      list(request: { readonly sessionId: string }, signal: AbortSignal): AsyncIterable<{ readonly type: 'rows'; readonly jobs: readonly JobRow[] }>;
+      kill(request: { readonly sessionId: string; readonly jobId: string }): Promise<RemoteResult<{ readonly outcome: 'requested' | 'already-finished' }>>;
+    };
+    readonly subagents: { interruptByUser(childSessionId: string): Promise<AcceptedCommand> };
+    readonly session: {
+      projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<
+        | { readonly ok: false }
+        | { readonly ok: true; readonly value: null
+          | { readonly kind: 'migration-required' }
+          | { readonly kind: 'sequenced'; readonly asOfSeq: number; readonly values: { readonly inbox?: Inbox } } }
+      >;
+      follow(request: {
+        readonly address: SessionAddress;
+        readonly assistantStream?: true;
+        readonly maxMessages: number;
+        readonly turnWindow: { readonly minMessages: number; readonly minTurns: number };
+      }, signal: AbortSignal): AsyncIterable<FollowFrame>;
+    };
+  };
   readonly conversation: { input: { for(scope: EffectScope): { state: Observable<InputState> } } };
   readonly slots: {
     inject(name: 'conversation.input.dock', register: () => () => void): void;
