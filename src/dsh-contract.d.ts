@@ -20,6 +20,8 @@ export interface SessionSnapshot {
 }
 
 export interface InputState {
+  readonly draft?: string;
+  readonly draftRev?: number;
   readonly phase: 'plain' | 'adjudicating' | 'claimed' | 'submitting' | 'sending';
 }
 
@@ -163,6 +165,7 @@ export interface SessionEvent {
     readonly callId?: string;
     readonly name?: string;
     readonly chunk?: ModelChunk;
+    readonly attemptId?: string;
     readonly meta?: { readonly operation?: unknown; readonly path?: unknown; readonly diffs?: unknown };
     readonly inserted?: readonly InboxMessage[];
     readonly stream?: readonly StreamRecord[];
@@ -181,7 +184,7 @@ interface SessionEventWindow {
   readonly hasMore: boolean;
   readonly entries: readonly SessionEventEntry[];
   readonly change: { readonly kind: 'replace' | 'prepend' | 'append'; readonly entries: readonly SessionEventEntry[] }
-    | { readonly kind: 'settle-assistant'; readonly entry?: SessionEventEntry };
+    | { readonly kind: 'settle-assistant'; readonly attemptId?: string; readonly entry?: SessionEventEntry };
 }
 
 export interface AttemptOpening {

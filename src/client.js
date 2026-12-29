@@ -1198,6 +1198,349 @@ window.__ModuleLoader__.load({
       return unsubscribe;
     }
 
+    /** @typedef {{ turn: number, step?: number, waitingAt: number, bodyAttempt?: string, settledBody: boolean, steeringUntil?: number, tools: Map<string, number> }} OceanTask */
+    /** @typedef {{ expanded: boolean, celebrating: boolean, height: number }} OceanSnapshot */
+    /** @type {OceanSnapshot} */
+    const initialOcean = { expanded: false, celebrating: false, height: 120 };
+    const minOceanHeight = 64;
+    const maxOceanHeight = 300;
+    const transcriptReserve = 120;
+    const waitToExpand = 3000;
+    const celebrationDuration = 5000;
+    const typingPause = 1500;
+    const minimalPreference = 'whale-express:minimal';
+
+    function oceanPreferences() {
+      /** @type {Set<() => void>} */
+      const listeners = new Set();
+      const readMinimal = () => {
+        try { return localStorage.getItem(minimalPreference) === 'true'; } catch { return false; }
+      };
+      let state = { minimal: readMinimal(), sleeping: false };
+
+      /** @param {typeof state} next */
+      function publish(next) {
+        if (next.minimal === state.minimal && next.sleeping === state.sleeping) return;
+        state = next;
+        for (const listener of listeners) listener();
+      }
+
+      /** @param {StorageEvent} event */
+      function sync(event) {
+        if (event.key === minimalPreference || event.key === null) publish({ ...state, minimal: readMinimal() });
+      }
+
+      return {
+        getSnapshot: () => state,
+        /** @param {() => void} listener */
+        subscribe(listener) {
+          if (listeners.size === 0) window.addEventListener('storage', sync);
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+            if (listeners.size === 0) window.removeEventListener('storage', sync);
+          };
+        },
+        toggleMinimal() {
+          const minimal = !state.minimal;
+          try { localStorage.setItem(minimalPreference, String(minimal)); } catch { /* local preference still works */ }
+          publish({ ...state, minimal });
+        },
+        toggleSleep: () => publish({ ...state, sleeping: !state.sleeping }),
+      };
+    }
+
+    /** @param {import('./dsh-contract').SessionBinding} binding @param {InputSource} input @param {ReturnType<typeof oceanPreferences>} preferences */
+    function observeOcean({ session, eventSource }, input, preferences) {
+      /** @type {Set<() => void>} */
+      const listeners = new Set();
+      /** @type {OceanTask | undefined} */
+      let task;
+      /** @type {{ expanded: boolean, turn: number | undefined } | undefined} */
+      let manual;
+      let ocean = initialOcean;
+      let height = initialOcean.height;
+      let awaitingAt = 0;
+      let typingUntil = 0;
+      let celebrationUntil = 0;
+      let views = 0;
+      /** @type {(() => void) | undefined} */
+      let unsubscribePreferences;
+      /** @type {number | undefined} */
+      let timer;
+      let refreshAt = Infinity;
+      let previousInput = input.getSnapshot();
+
+      function refresh() {
+        const now = Date.now();
+        const { minimal, sleeping } = preferences.getSnapshot();
+        let expanded = false;
+        let celebrating = false;
+        let nextRefresh = Infinity;
+
+        if (views > 0 && !document.hidden && !minimal && !sleeping) {
+          const typing = now < typingUntil;
+          const completed = now < celebrationUntil;
+          const active = session.getSnapshot().running ? task : undefined;
+          const streaming = active?.bodyAttempt !== undefined;
+          const body = active?.settledBody || streaming;
+          const toolStarted = active?.tools.values().next().value;
+          const waitingAt = body ? toolStarted : active?.waitingAt ?? (awaitingAt || undefined);
+          const due = waitingAt === undefined ? Infinity : waitingAt + waitToExpand;
+          const steeringUntil = active?.steeringUntil ?? 0;
+          if (manual !== undefined) {
+            expanded = manual.expanded;
+          } else if (typing) {
+            nextRefresh = typingUntil;
+          } else {
+            const waiting = now >= due;
+            const steering = !streaming && now < steeringUntil;
+            expanded = completed || waiting || steering;
+            if (!waiting) nextRefresh = steering ? Math.min(due, steeringUntil) : due;
+          }
+          celebrating = expanded && completed && !typing;
+          if (completed) nextRefresh = Math.min(nextRefresh, celebrationUntil);
+        }
+
+        if (nextRefresh !== refreshAt) {
+          window.clearTimeout(timer);
+          refreshAt = nextRefresh;
+          if (nextRefresh < Infinity) timer = window.setTimeout(() => {
+            refreshAt = Infinity;
+            refresh();
+          }, Math.max(0, nextRefresh - now));
+        }
+        if (expanded === ocean.expanded && celebrating === ocean.celebrating && height === ocean.height) return;
+        ocean = { expanded, celebrating, height };
+        for (const listener of listeners) listener();
+      }
+
+      /** @param {SessionEvent} event @param {boolean} replay */
+      function readEvent({ type, time, data }, replay) {
+        const at = Math.min(time, Date.now());
+        if (data.turn !== undefined && (type === 'turn/start' || (replay && task === undefined && type === 'step/start'))) {
+          if (manual?.turn !== undefined && manual.turn !== data.turn) manual = undefined;
+          if (manual !== undefined) manual.turn = data.turn;
+          const waitingAt = awaitingAt === 0 ? at : Math.min(at, awaitingAt);
+          task = { turn: data.turn, waitingAt, settledBody: false, tools: new Map() };
+          awaitingAt = 0;
+          celebrationUntil = 0;
+          if (type === 'turn/start') return;
+        }
+        if (type === 'agent/inbox/spliced' && task !== undefined && data.target === 'next-step') {
+          if (data.inserted?.some(message => message.source?.kind === 'user')) task.steeringUntil = at + waitToExpand;
+          else if (data.removedCount) task.steeringUntil = undefined;
+          return;
+        }
+        if (task === undefined || task.turn !== data.turn) return;
+        if (type === 'turn/end') {
+          task = undefined;
+          celebrationUntil = !replay && data.reason?.kind === 'completed' && manual?.expanded !== false
+            ? at + celebrationDuration : 0;
+          if (manual?.turn === data.turn) manual = undefined;
+          return;
+        }
+        if (type === 'step/start') {
+          if (task.step !== undefined) task.waitingAt = at;
+          task.step = data.step;
+          task.steeringUntil = undefined;
+          task.settledBody = false;
+          task.bodyAttempt = undefined;
+          task.tools.clear();
+        } else if (data.step === task.step) {
+          if (type === 'assistant/live-chunk' && !task.settledBody && data.chunk !== undefined && visibleChunk(data.chunk) === 'text') {
+            task.bodyAttempt = data.attemptId;
+          } else if (type === 'assistant/message' && !data.interrupted) {
+            task.settledBody = data.message?.content?.some(block => block.type === 'text' && nonEmpty(block.text)) === true;
+          } else if (type === 'tool/call' && data.callId !== undefined) {
+            task.tools.set(data.callId, at);
+          } else if (type === 'tool/result' && data.message?.toolCallId !== undefined) {
+            task.tools.delete(data.message.toolCallId);
+          }
+        }
+      }
+
+      function updateEvents() {
+        const snapshot = eventSource.getSnapshot();
+        const { change } = snapshot;
+        if (change.kind === 'prepend') return;
+        if (change.kind === 'settle-assistant') {
+          if (task !== undefined && task.bodyAttempt === change.attemptId) task.bodyAttempt = undefined;
+          if (change.entry !== undefined) readEvent(change.entry.event, false);
+        } else if (change.kind === 'append') {
+          for (const { event } of change.entries) readEvent(event, false);
+        } else {
+          restoreTask(snapshot.entries);
+        }
+        refresh();
+      }
+
+      /** @param {import('./dsh-contract').SessionEventWindow['entries']} entries */
+      function restoreTask(entries) {
+        const previous = task;
+        task = undefined;
+        const boundary = entries.findLastIndex(({ event }) => event.type === 'turn/start' || event.type === 'turn/end');
+        const latest = entries[boundary]?.event;
+        if (latest?.type === 'turn/end' && previous !== undefined && previous.turn === latest.data.turn) {
+          task = previous;
+          readEvent(latest, false);
+        }
+        for (const { event } of entries.slice(Math.max(0, boundary))) {
+          readEvent(event, true);
+        }
+      }
+
+      function updateInput() {
+        const state = input.getSnapshot();
+        if (state.phase === 'sending' && previousInput.phase !== 'sending') {
+          typingUntil = 0;
+          celebrationUntil = 0;
+        } else if (previousInput.phase === 'sending' && state.phase !== 'sending') {
+          const current = session.getSnapshot();
+          if (manual?.expanded === false && manual.turn === undefined && !current.running && !current.awaitingFirstTurn
+            && !current.pendingSubmissions.some(echo => echo.placement === 'transcript')) manual = undefined;
+        } else if (state.draftRev !== previousInput.draftRev && state.phase !== 'sending') {
+          typingUntil = state.draft ? Date.now() + typingPause : 0;
+        }
+        previousInput = state;
+        updateSession();
+      }
+
+      function updateSession() {
+        const { awaitingFirstTurn, running } = session.getSnapshot();
+        if (awaitingFirstTurn || (!running && task === undefined && previousInput.phase === 'sending')) {
+          awaitingAt ||= Date.now();
+        } else if (!running && task === undefined) {
+          awaitingAt = 0;
+        }
+        refresh();
+      }
+
+      const unsubscribeEvents = eventSource.subscribe(updateEvents);
+      const unsubscribeInput = input.subscribe(updateInput);
+      const unsubscribeSession = session.subscribe(updateSession);
+      restoreTask(eventSource.getSnapshot().entries);
+      updateSession();
+
+      return {
+        getSnapshot: () => ocean,
+        /** @param {() => void} listener */
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+        mount() {
+          if (views++ === 0) {
+            document.addEventListener('visibilitychange', refresh);
+            unsubscribePreferences = preferences.subscribe(refresh);
+          }
+          refresh();
+          return () => {
+            if (--views === 0) {
+              document.removeEventListener('visibilitychange', refresh);
+              unsubscribePreferences?.();
+              unsubscribePreferences = undefined;
+            }
+            refresh();
+          };
+        },
+        toggle() {
+          const expanded = !ocean.expanded;
+          const submitting = previousInput.phase === 'sending' || awaitingAt !== 0;
+          if (!expanded) celebrationUntil = 0;
+          manual = expanded || task !== undefined || submitting ? { expanded, turn: task?.turn } : undefined;
+          refresh();
+        },
+        /** @param {number} nextHeight */
+        resize(nextHeight) {
+          height = nextHeight;
+          refresh();
+        },
+        dispose() {
+          window.clearTimeout(timer);
+          document.removeEventListener('visibilitychange', refresh);
+          unsubscribePreferences?.();
+          unsubscribeEvents();
+          unsubscribeInput();
+          unsubscribeSession();
+          listeners.clear();
+        },
+      };
+    }
+
+    /** @param {{ id: string, oceanRef: { current: HTMLDivElement | null }, toggleRef: { current: HTMLButtonElement | null }, celebrating: boolean, height: number, heightLimit: number, resize: (height: number) => void, content: unknown }} props */
+    function OceanPanel({ id, oceanRef, toggleRef, celebrating, height, heightLimit, resize, content }) {
+      const drag = useRef(/** @type {{ pointer: number, y: number, height: number } | null} */ (null));
+      const minimum = Math.min(minOceanHeight, Math.max(24, Math.floor(heightLimit / 2)));
+      const visibleHeight = Math.min(Math.max(height, minimum), heightLimit);
+      const resizable = heightLimit > minimum;
+
+      useLayoutEffect(() => {
+        const panel = oceanRef.current;
+        return () => {
+          if (!document.hidden && panel?.contains(document.activeElement)) toggleRef.current?.focus({ preventScroll: true });
+        };
+      }, [oceanRef, toggleRef]);
+
+      /** @param {number} next */
+      function resizeTo(next) {
+        if (!resizable) return;
+        resize(Math.min(heightLimit, Math.max(minimum, Math.round(next))));
+      }
+
+      return createElement('div', {
+        id, ref: oceanRef, 'data-whale-ocean': '',
+        style: {
+          position: 'relative', height: visibleHeight, overflow: 'hidden', borderRadius: '0.5rem',
+          color: '#e6f7fb', background: 'linear-gradient(#317d92, #164a68 65%, #123953)',
+        },
+      }, celebrating ? createElement('style', null,
+        '@keyframes whale-express-celebrate { 50% { transform: translateY(-0.3em) rotate(-8deg); } }'
+        + '@media (prefers-reduced-motion: no-preference) { [data-whale-celebration] { animation: whale-express-celebrate 650ms ease-in-out 2; } }') : null,
+      content,
+      createElement('div', {
+        role: 'separator', tabIndex: 0, 'aria-label': '调整海洋高度', 'aria-orientation': 'horizontal',
+        'aria-valuemin': minimum, 'aria-valuemax': heightLimit, 'aria-valuenow': visibleHeight,
+        style: {
+          position: 'absolute', inset: '0 0 auto', height: 20, display: resizable ? 'grid' : 'none', placeItems: 'center',
+          touchAction: 'none', cursor: 'ns-resize', userSelect: 'none', outlineOffset: '-2px',
+        },
+        /** @param {PointerEvent & { currentTarget: HTMLElement }} event */
+        onPointerDown(event) {
+          if (event.button !== 0 || drag.current !== null) return;
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { pointer: event.pointerId, y: event.clientY, height: visibleHeight };
+        },
+        /** @param {PointerEvent} event */
+        onPointerMove(event) {
+          const start = drag.current;
+          if (start?.pointer === event.pointerId) resizeTo(start.height + start.y - event.clientY);
+        },
+        /** @param {PointerEvent} event */
+        onLostPointerCapture(event) {
+          if (drag.current?.pointer === event.pointerId) drag.current = null;
+        },
+        /** @param {KeyboardEvent} event */
+        onKeyDown(event) {
+          switch (event.key) {
+            case 'ArrowUp': resizeTo(visibleHeight + 10); break;
+            case 'ArrowDown': resizeTo(visibleHeight - 10); break;
+            case 'Home': resizeTo(minimum); break;
+            case 'End': resizeTo(heightLimit); break;
+            default: return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+        },
+      }, createElement('span', {
+        'aria-hidden': 'true',
+        style: { width: 32, maxWidth: '80%', height: 3, borderRadius: 3, background: 'currentColor' },
+      })));
+    }
+
+    const noOcean = { subscribe: () => () => {}, getSnapshot: () => initialOcean };
+
     const unavailable = {
       subscribe: () => () => {},
       getSnapshot: () => unavailableView,
@@ -4297,6 +4640,8 @@ window.__ModuleLoader__.load({
 
     /**
      * @typedef {object} ReceiptDockProps
+     * @property {ReturnType<typeof oceanPreferences>} preferences
+     * @property {ReturnType<typeof observeOcean>} [ocean]
      * @property {ReturnType<typeof observeReceipts>} [receipts]
      * @property {ReturnType<typeof observeLetters>} [letters]
      * @property {QueueManagement} [management]
@@ -4308,7 +4653,7 @@ window.__ModuleLoader__.load({
      */
 
     /** @param {ReceiptDockProps} props */
-    function ReceiptDock({ receipts, letters, management, urgent, growth, sceneId, sessionId, events }) {
+    function ReceiptDock({ receipts, letters, management, urgent, growth, sceneId, sessionId, events, preferences, ocean }) {
       const source = receipts ?? unavailable;
       const view = useSyncExternalStore(source.subscribe, source.getSnapshot);
       const { receipt } = view;
@@ -4324,21 +4669,100 @@ window.__ModuleLoader__.load({
       const showLetters = mailbox !== null && (mailbox.letters.length > 0 || mailbox.partial);
       const label = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt);
       const waitingSince = receipt?.stage === 'accepted' ? receipt.waitingSince : undefined;
+      const oceanSource = ocean ?? noOcean;
+      const { expanded, celebrating, height } = useSyncExternalStore(oceanSource.subscribe, oceanSource.getSnapshot);
+      const { minimal, sleeping } = useSyncExternalStore(preferences.subscribe, preferences.getSnapshot);
+      const dockRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+      const oceanRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+      const toggleRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
+      const oceanId = useId();
+      const [heightLimit, setHeightLimit] = useState(() => maxOceanHeight);
+      const oceanVisible = ocean !== undefined && expanded && heightLimit > 0;
+
+      useLayoutEffect(() => ocean?.mount(), [ocean]);
+
+      useLayoutEffect(() => {
+        const root = dockRef.current;
+        if (root === null || receipts === undefined) return;
+        const seat = /** @type {HTMLElement | null} */ (root.closest('[data-composer-seat]'));
+        const scroll = root.closest('[data-conversation-scroll]');
+        const viewport = window.visualViewport;
+        const draftLimitProperty = '--dsh-composer-text-max-height';
+        const draftLimitStyle = seat?.style;
+        const previousDraftLimit = draftLimitStyle?.getPropertyValue(draftLimitProperty) ?? '';
+        const previousDraftPriority = draftLimitStyle?.getPropertyPriority(draftLimitProperty) ?? '';
+        const nativeDraftLimit = seat === null ? NaN
+          : Number.parseFloat(getComputedStyle(seat).getPropertyValue(draftLimitProperty));
+        let appliedDraftLimit = '';
+
+        function restoreDraftLimit() {
+          if (appliedDraftLimit === '' || draftLimitStyle?.getPropertyValue(draftLimitProperty) !== appliedDraftLimit) return;
+          draftLimitStyle.setProperty(draftLimitProperty, previousDraftLimit, previousDraftPriority);
+          appliedDraftLimit = '';
+        }
+
+        function measure() {
+          const viewportBudget = (viewport?.height ?? window.innerHeight) * 0.45;
+          let nativeBudget = viewportBudget;
+          if (seat !== null && scroll !== null) {
+            const oceanHeight = oceanRef.current?.offsetHeight ?? 0;
+            const composerBudget = scroll.clientHeight - transcriptReserve;
+            const draft = seat.querySelector('[data-input-scroll]');
+            const draftHeight = draft?.clientHeight ?? 0;
+            const chromeHeight = seat.clientHeight - oceanHeight - draftHeight;
+            const draftLimit = Math.max(64, composerBudget - chromeHeight);
+
+            // DSH already scrolls the draft internally. Short windows need a
+            // lower ceiling so a long draft leaves room for the transcript too.
+            if (draftHeight > 0 && draftLimit < nativeDraftLimit) {
+              const nextDraftLimit = `${draftLimit}px`;
+              if (nextDraftLimit !== appliedDraftLimit) {
+                draftLimitStyle?.setProperty(draftLimitProperty, nextDraftLimit);
+                appliedDraftLimit = nextDraftLimit;
+              }
+            } else {
+              restoreDraftLimit();
+            }
+            nativeBudget = composerBudget - (seat.clientHeight - oceanHeight);
+          }
+          setHeightLimit(Math.max(0, Math.floor(Math.min(maxOceanHeight, viewportBudget, nativeBudget))));
+        }
+
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(root);
+        if (seat !== null) observer.observe(seat);
+        if (scroll !== null) observer.observe(scroll);
+        window.addEventListener('resize', measure);
+        viewport?.addEventListener('resize', measure);
+        return () => {
+          observer.disconnect();
+          restoreDraftLimit();
+          window.removeEventListener('resize', measure);
+          viewport?.removeEventListener('resize', measure);
+        };
+      }, [receipts]);
+
       return createElement('div', {
+        ref: dockRef,
         'data-whale-express': receipts === undefined ? 'unavailable' : receipt?.stage ?? 'idle',
         style: label === '' && !showLetters ? undefined : {
           padding: '0.25rem 0.65rem', borderRadius: '0.65rem',
           background: 'color-mix(in srgb, currentColor 6%, transparent)',
         },
       }, createElement('div', { className: 'whale-express-receipt-row' },
-        receipts === undefined ? null : createElement(CourierScene, {
-          key: sceneId, letters: mailbox?.letters ?? [], action: mailbox?.action, view,
-          decoration: snapshot.progress.equipped, canPickShell: snapshot.status === 'ready' && snapshot.progress.shellAvailable,
-          onPickShell: () => { void growth.pickShell(); }, selectedId: selected?.id, detailId,
-          selectLetter: id => setSelection(id === selected?.id ? null : { source: letterSource, id }),
-        }),
         createElement('div', null,
-          createElement('div', { ref: statusRef, tabIndex: -1, role: 'status', 'aria-atomic': 'true' }, label),
+          createElement('div', { ref: statusRef, tabIndex: -1, role: 'status', 'aria-atomic': 'true' }, celebrating ? '本轮已完成' : label),
+          ocean === undefined || minimal || sleeping ? null : createElement('button', {
+            ref: toggleRef, type: 'button', 'aria-expanded': oceanVisible, 'aria-controls': oceanVisible ? oceanId : undefined,
+            onClick: ocean.toggle,
+          }, expanded ? '收起海洋' : '展开海洋'),
+          ocean === undefined ? null : createElement('button', {
+            type: 'button', 'aria-pressed': minimal, onClick: preferences.toggleMinimal,
+          }, '极简模式'),
+          ocean === undefined ? null : createElement('button', {
+            type: 'button', 'aria-pressed': sleeping, onClick: preferences.toggleSleep,
+          }, '临时休眠'),
           waitingSince === undefined ? null : createElement(WaitingDuration, { key: waitingSince, since: waitingSince }),
           receipts === undefined ? null : createElement(Wardrobe, { snapshot, growth }),
         )),
@@ -4349,7 +4773,17 @@ window.__ModuleLoader__.load({
       urgent === undefined || letters === undefined || mailbox === null ? null : createElement(UrgentDelivery, {
         ...urgent, mailbox, letters, key: urgent.sessionId,
       }),
-      view.running ? createElement(OceanScene, { key: sceneId, statusRef }) : null,
+      oceanVisible ? createElement(OceanPanel, {
+        id: oceanId, oceanRef, toggleRef, celebrating, height, heightLimit, resize: ocean.resize,
+        content: createElement('div', { style: { height: '100%', display: 'grid', gridTemplateRows: 'auto minmax(0, 1fr)' } },
+          receipts === undefined ? null : createElement(CourierScene, {
+          key: sceneId, letters: mailbox?.letters ?? [], action: mailbox?.action, view,
+          decoration: snapshot.progress.equipped, canPickShell: snapshot.status === 'ready' && snapshot.progress.shellAvailable,
+          onPickShell: () => { void growth.pickShell(); }, selectedId: selected?.id, detailId,
+          selectLetter: id => setSelection(id === selected?.id ? null : { source: letterSource, id }),
+        }),
+          view.running ? createElement(OceanScene, { key: sceneId, statusRef }) : null),
+      }) : null,
       sessionId !== undefined && events !== undefined ? createElement(FishGuide, { sessionId, events, active: view.running, growth }) : null);
     }
 
@@ -4361,6 +4795,7 @@ window.__ModuleLoader__.load({
       /** @type {Map<string, ReturnType<typeof createLetterHistory>>} */
       const inactiveLetterHistories = new Map();
       const growth = createGrowthStore();
+      const preferences = oceanPreferences();
       let nextId = 0;
 
       ctx.effect(() => {
@@ -4380,13 +4815,14 @@ window.__ModuleLoader__.load({
         id: 'whale-express',
         inject(sessionId) {
           const binding = ctx.sessions.binding(sessionId);
-          if (binding === undefined) return { growth };
+          if (binding === undefined) return { growth, preferences };
           const current = byBinding.get(binding);
           const events = binding.eventSource;
           if (current !== undefined) return current;
 
           const input = ctx.conversation.input.for(binding.ctx).state;
           const receipts = observeReceipts(binding.session, input, ctx, sessionId);
+          const ocean = observeOcean(binding, input, preferences);
           const history = inactiveLetterHistories.get(sessionId) ?? createLetterHistory();
           inactiveLetterHistories.delete(sessionId);
           const letters = observeLetters(binding, ctx, sessionId, history);
@@ -4396,6 +4832,7 @@ window.__ModuleLoader__.load({
             management.dispose();
             unsubscribeGrowth();
             receipts.dispose();
+            ocean.dispose();
             letters.dispose();
             byBinding.delete(binding);
             inactiveLetterHistories.set(sessionId, history);
@@ -4405,7 +4842,7 @@ window.__ModuleLoader__.load({
             }
           });
           const urgent = { sessionId, binding, connection: ctx.connection };
-          const observers = { receipts, letters, management, urgent, stop, growth, sceneId: nextId++, sessionId, events };
+          const observers = { receipts, letters, management, urgent, stop, growth, sceneId: nextId++, sessionId, events, preferences, ocean };
           byBinding.set(binding, observers);
           return observers;
         },

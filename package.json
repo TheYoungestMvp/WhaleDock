@@ -49,7 +49,9 @@
     "docs/acceptance-issue-10.md",
     "docs/acceptance-issue-27.md",
     "docs/day15-whale-express.md",
-    "docs/day15-evidence/"
+    "docs/day15-evidence/",
+    "docs/acceptance-issue-17.md",
+    "docs/acceptance-issue-18.md"
   ],
   "scripts": {
     "typecheck": "tsc --project tsconfig.json"
