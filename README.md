@@ -1,4 +1,4 @@
-# 小鲸快递 V0.1
+# 小鲸快递 1.0.0-rc.1
 
 小鲸快递在 DeepSeek Harness（DSH）的原生输入框上方显示投递回执、本次请求计时和待发消息追踪。完整范围见 [SPEC](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)。
 
@@ -8,12 +8,12 @@
 
 实现以 DSH **0.3.0-rc.5** 的 Web 插件接口为目标。用 `dsh --version` 核对宿主版本，实机结果以验收记录为准。
 
-在源码目录运行以下 PowerShell 命令。也可以先用 `npm pack` 生成 `whale-express-0.1.0.tgz`，然后解包并从解出的 `package` 目录运行。插件运行时使用 DSH 自带的 React，无需安装插件 npm 依赖。
+在源码目录运行以下 PowerShell 命令。也可以先用 `npm pack` 生成 `whale-express-1.0.0-rc.1.tgz`，然后解包并从解出的 `package` 目录运行。插件运行时使用 DSH 自带的 React，无需安装插件 npm 依赖。
 
 ```powershell
 $whaleHost = (Resolve-Path -LiteralPath 'src/host.js').Path.Replace('\', '/')
 $whaleName = ConvertTo-Json -InputObject $whaleHost -Compress
-$whalePatch = Join-Path ([System.IO.Path]::GetTempPath()) 'whale-express-v0.1.patch.yml'
+$whalePatch = Join-Path ([System.IO.Path]::GetTempPath()) 'whale-express-1.0.0-rc.1.patch.yml'
 @('- insert:', '    - id: whale-express', "      name: $whaleName") |
     Set-Content -LiteralPath $whalePatch -Encoding utf8NoBOM
 
@@ -57,7 +57,7 @@ dsh --profile web --patch $whalePatch
 
 在另一个本地 DSH 配置打开真实会话，点击「导入成长存档」并选择文件。核对预览中的成长、装饰和物种，再点击「确认覆盖」或「取消覆盖」。确认后，同一浏览器配置、同一 DSH 站点地址下的会话共享恢复的进度。取消或校验失败会保留现有进度。
 
-每次成功覆盖会在本机保留最近一次覆盖前的备份，从「下载覆盖前备份」取出同格式的文件。导入与本机进度一致的存档会保留现有进度和备份。当前进度的备份超过 32 MB 时，导入会停止并保留现有进度和备份。旧版成长和图鉴会在同一站点自动迁移，更新插件后请重新加载打开的 DSH 页面。当前集成的图鉴为海蓝鱼，无法识别的物种或存档版本会在校验时提示。导入和导出通过本机地址或 HTTPS 使用，文件上限为 32 MB。
+每次成功覆盖会在本机保留最近一次覆盖前的备份，从「下载覆盖前备份」取出同格式的文件。导入与本机进度一致的存档会保留现有进度和备份。当前进度的备份超过 32 MB 时，导入会停止并保留现有进度和备份。旧版成长和图鉴会在同一站点自动迁移，更新插件后请重新加载打开的 DSH 页面。图鉴有 10 种生物。无法识别的物种或存档版本会在校验时提示。导入和导出通过本机地址或 HTTPS 使用，文件上限为 32 MB。
 
 [Issue #26 成长存档 T17 实机验收](docs/acceptance-issue-26.md)
 
@@ -84,6 +84,12 @@ dsh --profile web --patch $whalePatch
 ## 海洋面板
 
 等待期间海面可自动展开。用「展开海洋」和「收起海洋」手动控制，拖动顶部横条调整高度。「极简模式」和「临时休眠」均保留消息状态与操作。页面不可见时停止海面绘制。
+
+## 紧急投递与兼容范围
+
+候选面向 Windows 上的 DSH Web 0.3.0-rc.5。当前支持 Q45 A 人工核对流程。原生停止后旧消息仍可能留在队列，在核对并确认前请保留紧急稿。旧消息的可靠暂存和手动恢复尚未通过 T10。
+
+紧急面板可分开查看前台、后台任务和子 Agent。按当前 DSH 权限观察与停止指定任务。其他 DSH 版本、桌面版插件管理器及其他平台需另行验证。
 
 ## 卸载与重装
 

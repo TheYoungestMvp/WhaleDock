@@ -1,6 +1,6 @@
 {
   "name": "whale-express",
-  "version": "0.1.0",
+  "version": "1.0.0-rc.1",
   "private": true,
   "description": "小鲸快递 · DeepSeek Harness 消息回执、请求计时与待发追踪",
   "type": "module",
@@ -53,7 +53,11 @@
     "docs/day15-whale-express.md",
     "docs/day15-evidence/",
     "docs/acceptance-issue-17.md",
-    "docs/acceptance-issue-18.md"
+    "docs/acceptance-issue-18.md",
+    "docs/acceptance-issue-16.md",
+    "docs/acceptance-issue-23.md",
+    "docs/acceptance-issue-24.md",
+    "docs/acceptance-issue-25.md"
   ],
   "scripts": {
     "typecheck": "tsc --project tsconfig.json"

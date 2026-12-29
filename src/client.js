@@ -581,7 +581,64 @@ window.__ModuleLoader__.load({
     const growthArchiveMimeType = 'application/json';
     const canFingerprintRewards = globalThis.crypto?.subtle !== undefined;
     const archiveSecureContextMessage = '请使用本机地址或 HTTPS 打开 DSH 后使用成长存档。';
-    const speciesCatalog = { shoal: { name: '海蓝鱼', rarity: '常见' } };
+    const speciesCatalog = {
+      shoal: {
+        name: '海蓝鱼', rarity: '常见', viewBox: '-25 -11 46 22', art: () => fishArt('guide', 0),
+        fact: '鱼的侧线能感知水流变化。邻居一转弯，身边的鱼就能察觉，整群鱼也能很快跟着转向。',
+        reaction: ['none', 'translate(12%, -9%) rotate(-15deg)', 'translate(-5%, 4%) rotate(8deg)', 'none'], duration: 850,
+      },
+      clownfish: {
+        name: '小丑鱼', rarity: '常见', viewBox: '-22 -13 44 26', art: clownfishArt,
+        fact: '小丑鱼常躲在海葵的触手之间。海葵提供庇护，小丑鱼也会赶走闯入的鱼。',
+        reaction: ['none', 'translate(-20%, 3%) scale(0.87)', 'translate(19%, -5%) scale(1.13)', 'none'], duration: 760,
+      },
+      seahorse: {
+        name: '海马', rarity: '少见', viewBox: '-20 -14 40 30', art: seahorseArt,
+        fact: '海马靠背鳍拍动向前游。雄海马会把受精卵留在育儿袋里，直到小海马可以自己游出。',
+        reaction: ['none', 'translateY(-14%) rotate(17deg)', 'translateY(-7%) rotate(-12deg)', 'none'], duration: 1100,
+      },
+      cuttlefish: {
+        name: '乌贼', rarity: '稀有', viewBox: '-23 -12 46 24', art: cuttlefishArt,
+        fact: '乌贼摆动身体两侧的长鳍来慢游。它能改变皮肤的颜色和花纹，融入周围的环境。',
+        reaction: ['none', 'scale(0.82, 1.22)', 'translate(-20%, 0) scale(1.2, 0.83)', 'none'], duration: 920,
+      },
+      'green-turtle': {
+        name: '绿海龟', rarity: '少见', viewBox: '-25 -15 50 30', art: turtleArt,
+        fact: '绿海龟用宽长的前鳍划水，后鳍帮助控制方向。它们需要浮出水面呼吸。',
+        feedback: '绿海龟划动前鳍，抬头回应。',
+        reaction: ['none', 'translate(8%, -7%) rotate(-12deg)', 'none'], duration: 1250,
+      },
+      'moon-jelly': {
+        name: '海月水母', rarity: '少见', viewBox: '-20 -18 40 36', art: jellyArt,
+        fact: '海月水母收缩伞盖时会向后排水，推动身体前进。透过半透明的伞盖，常能看到四个环形结构。',
+        feedback: '海月水母收起伞盖，向上弹了一下。',
+        reaction: ['none', 'translateY(-8%) scale(0.72, 1.12)', 'translateY(-17%) scale(1.08, 0.92)', 'none'], duration: 950,
+      },
+      'reef-octopus': {
+        name: '礁章鱼', rarity: '少见', viewBox: '-24 -16 48 32', art: octopusArt,
+        fact: '章鱼可以从漏斗喷出水来快速移动。在礁石上，它也会用腕足和吸盘攀爬。',
+        feedback: '礁章鱼交替伸出腕足，向前爬了两步。',
+        reaction: ['none', 'translateX(8%) rotate(4deg)', 'translateX(8%)', 'translateX(15%) rotate(-4deg)', 'none'], duration: 1450,
+      },
+      'leafy-seadragon': {
+        name: '叶海龙', rarity: '稀有', viewBox: '0 0 100 64', art: () => createElement('g', null, ...seadragonArt()),
+        fact: '叶海龙身上的叶状附肢帮它混入海藻。它靠近乎透明的小鳍推进，身上的“叶子”主要用来伪装。', motion: [{ transform: 'none', filter: 'none' }, { transform: 'translate(-7%, 2%) rotate(-24deg)', offset: 0.42 },
+          { transform: 'translate(3%, -2%) rotate(12deg)' }, { transform: 'none', filter: 'none' }],
+        duration: 1050,
+      },
+      'spotted-eagle-ray': {
+        name: '斑点鹰鳐', rarity: '稀有', viewBox: '0 0 100 64', art: () => createElement('g', null, ...eagleRayArt()),
+        fact: '斑点鹰鳐用宽大的胸鳍划水，看起来像在海里飞。它会用扁平的牙齿压碎贝类等带硬壳的猎物。', motion: [{ transform: 'none', filter: 'none' }, { transform: 'translate(-12%, 4%) rotate(15deg) scaleY(0.65)', offset: 0.26 },
+          { transform: 'translate(14%, -8%) rotate(-15deg) scaleY(1.12)' }, { transform: 'none', filter: 'none' }],
+        duration: 1150,
+      },
+      'firefly-squid': {
+        name: '萤火鱿', rarity: '极稀有', viewBox: '0 0 100 64', art: () => createElement('g', null, ...fireflySquidArt()),
+        fact: '萤火鱿的眼睛周围、腕端和身体表面都有发光器。两条腕尖上的发光器能闪出特别明亮的蓝光。', motion: [{ transform: 'none', filter: 'none' }, { filter: 'brightness(1.65) drop-shadow(0 0 6px #64dfff)', offset: 0.32 },
+          { filter: 'brightness(1.25)', transform: 'translate(12%, -2%) scale(1.08, 0.85)' }, { transform: 'none', filter: 'none' }],
+        duration: 850,
+      },
+    };
     /** @typedef {keyof typeof speciesCatalog} SpeciesId */
     /** @typedef {{ firstSeen: string, count: number }} Sighting */
     /** @typedef {Sighting & { id: SpeciesId }} ArchiveSighting */
@@ -1107,9 +1164,9 @@ window.__ModuleLoader__.load({
           speciesListeners.add(listener);
           return () => { speciesListeners.delete(listener); };
         },
-        /** @param {string | null} encounter */
-        async recordSighting(encounter) {
-          const { record, changed } = await loadAndRecordSighting(encounter);
+        /** @param {string | null} encounter @param {SpeciesId} species */
+        async recordSighting(encounter, species) {
+          const { record, changed } = await loadAndRecordSighting(encounter, species);
           if (changed && !disposed) {
             notifySpecies();
             channel?.postMessage('species');
@@ -1489,7 +1546,7 @@ window.__ModuleLoader__.load({
       }
 
       return createElement('div', {
-        id, ref: oceanRef, 'data-whale-ocean': '',
+        id, ref: oceanRef, 'data-whale-ocean-panel': '',
         style: {
           position: 'relative', height: visibleHeight, overflow: 'hidden', borderRadius: '0.5rem',
           color: '#e6f7fb', background: 'linear-gradient(#317d92, #164a68 65%, #123953)',
@@ -2682,6 +2739,44 @@ window.__ModuleLoader__.load({
         position: fixed; inset: 0; width: min(22rem, 92vw); height: auto; max-height: 85dvh; margin: auto;
         padding: 1rem; overflow: auto; cursor: auto; font-size: 0.9rem;
       }
+      [data-whale-species="clownfish"] {
+        --creature-body: light-dark(#ea8b50, #dc5473);
+        --creature-edge: light-dark(#743e36, #ff9a71);
+        --creature-mark: light-dark(#fff4dc, #ffd5bc);
+      }
+      [data-whale-species="seahorse"] {
+        --creature-body: light-dark(#e8bd71, #379198);
+        --creature-edge: light-dark(#855c3f, #76f0d9);
+        --creature-mark: light-dark(#fff0ab, #abffde);
+      }
+      [data-whale-species="cuttlefish"] {
+        --creature-body: light-dark(#af809c, #6865ae);
+        --creature-edge: light-dark(#694762, #c4a8ff);
+        --creature-mark: light-dark(#fbe4ca, #e4ccff);
+      }
+      .whale-creature-hatch { stroke: light-dark(var(--creature-edge), transparent); opacity: 0.65; }
+      .whale-species-art { fill: var(--whale-species-fill); stroke: var(--whale-species-edge); stroke-width: 0.6; }
+      .whale-species-art[data-whale-art="green-turtle"] {
+        --whale-species-fill: light-dark(#609a79, #439a9c);
+        --whale-species-edge: light-dark(#31584e, #94fff2);
+        --whale-species-detail: light-dark(#d0c68d, #57cad6);
+      }
+      .whale-species-art[data-whale-art="moon-jelly"] {
+        --whale-species-fill: light-dark(#c9abdb, #715bbd);
+        --whale-species-edge: light-dark(#685784, #f1baff);
+        --whale-species-detail: light-dark(#f1dade, #b8b4ff);
+      }
+      .whale-species-art[data-whale-art="reef-octopus"] {
+        --whale-species-fill: light-dark(#dc9479, #ad527c);
+        --whale-species-edge: light-dark(#853e46, #ffacd7);
+        --whale-species-detail: light-dark(#fff1bb, #ffcfab);
+      }
+
+      .whale-encounter { position: absolute; z-index: 2; inset: auto auto 7% 5%; max-width: 82%; color-scheme: light dark; }
+      .whale-encounter button { background: transparent; border: 0; padding: 0; cursor: pointer; }
+      .whale-encounter svg { display: block; width: 50px; height: 29px; }
+      .whale-encounter span:not(:empty) { background: Canvas; color: CanvasText; border-radius: 0.3rem; padding: 0 0.3rem; }
+      .whale-guide article { border-top: 1px solid color-mix(in srgb, CanvasText 17%, transparent); padding-block: 0.45rem; }
       .whale-guide:not([open]) { display: none; }
       .whale-guide::backdrop { background: #071a334d; }
       .whale-guide header { display: flex; align-items: center; justify-content: space-between; }
@@ -2697,6 +2792,8 @@ window.__ModuleLoader__.load({
       @media (prefers-reduced-motion: no-preference) {
         .whale-guide[open] [data-whale-fish] { animation: whale-swim 3s ease-in-out infinite; }
         .whale-guide[open] [data-whale-tail] { transform-origin: -9px 0; animation: whale-wag 0.45s ease-in-out infinite alternate; }
+        .whale-encounter [data-whale-species] { animation: whale-swim 3s ease-in-out infinite; }
+        .whale-guide[open] [data-whale-species]:not([data-whale-species=shoal]) { animation: whale-swim 4s ease-in-out infinite; }
         @keyframes whale-swim { 50% { transform: translate(2px, -1px) rotate(-4deg); } }
         @keyframes whale-wag { from { transform: rotate(-20deg); } to { transform: rotate(20deg); } }
       }
@@ -2963,6 +3060,127 @@ window.__ModuleLoader__.load({
 
     /** @typedef {import('./dsh-contract').SessionBinding['eventSource']} Events */
 
+    function clownfishArt() {
+      return createElement('g', { className: 'whale-creature-swim', stroke: 'var(--creature-edge)', strokeWidth: 0.65, strokeLinejoin: 'round' },
+        createElement('path', { className: 'whale-creature-fin', fill: 'var(--creature-body)', d: 'M-9 0Q-14-5-18-5L-16 0l-2 5q4 0 9-5Z' }),
+        createElement('path', { fill: 'var(--creature-edge)', d: 'M-7-5Q-5-10 2-9l4 4ZM-5 4q4 6 10 3L6 4Z' }),
+        createElement('path', { fill: 'var(--creature-body)', d: 'M-12 0C-9-5-2-8 6-6q7 2 9 6-4 6-12 6C-4 6-9 4-12 0Z' }),
+        createElement('path', { fill: 'var(--creature-mark)', d: 'M-9-3l2-1q1 4 0 7l-2-1q1-3 0-5ZM-3-6h3q-0.5 3 1.7 5.5Q0 2 0.6 6l-3-0.3q-0.5-3 1-5.2Q-3.3-2-3-6ZM5-6l2 0.5Q6-1 8 4.7l-2.7 0.9q-1.8-5-0.3-11.6Z' }),
+        createElement('path', { className: 'whale-creature-fin', fill: 'var(--creature-body)', d: 'M4 1Q3 4-1 4Q-1 2 1 0.5Z' }),
+        createElement('path', { className: 'whale-creature-hatch', fill: 'none', d: 'M-14-2l-1-1m1 5-1 1m5-2 1 0.7M10 2l2-0.4' }),
+        createElement('path', { className: 'whale-creature-glow', stroke: 'none', d: 'M7.9-4.4q2.6 0.7 3.8 2.1l-2.6-0.7Z' }),
+        createElement('circle', { cx: 10, cy: -0.8, r: 1, fill: '#20243b', stroke: 'none' }));
+    }
+
+    function seahorseArt() {
+      return createElement('g', { className: 'whale-creature-swim', stroke: 'var(--creature-edge)', strokeWidth: 0.65, strokeLinejoin: 'round' },
+        createElement('path', { className: 'whale-creature-fin', fill: 'var(--creature-mark)', d: 'M-3-2q-9-3-8 1 0 3 7 5Z' }),
+        createElement('path', { fill: 'var(--creature-body)', d: 'M-5-6l-1-3 2 0.7 1-2.6 2 1.7Q3-11 5-7l5 1-0.5 2.6-4.7 0.2Q2-1 5 1.5 9 7 1 9q-5 1-4 3 1 1.6 3 0.3-1.3 2.6-4 1.1-3.7-2.6 3-6.2 3-2.3 0.6-3.7Q-5 2-5.4-2q-0.2-2 0.4-4Z' }),
+        createElement('path', { fill: 'none', stroke: 'var(--creature-mark)', d: 'M-2-3q2 0 4-1M-2.4-0.4Q0 0.6 3 0m-3.4 2.6 5.1-0.4M0.8 5l3.7-0.1M-2.1 8.7l1.6 0.7' }),
+        createElement('path', { className: 'whale-creature-hatch', fill: 'none', d: 'M-7-2l2 2M-8-0.7l2 1.9m2-6 1 0.4M1 6.7l1-0.4' }),
+        createElement('path', { className: 'whale-creature-glow', stroke: 'none', d: 'M-5-6l-1-3 2 0.7 1-2.6 2 1.7-1.5 0.5Zm2.8 4.9 1.3 0.5-0.6 1.3-1.3-0.5Z' }),
+        createElement('circle', { cx: 2.8, cy: -6.1, r: 1, fill: '#20243b', stroke: 'none' }));
+    }
+
+    function cuttlefishArt() {
+      return createElement('g', { className: 'whale-creature-swim', stroke: 'var(--creature-edge)', strokeWidth: 0.65, strokeLinejoin: 'round' },
+        createElement('path', { className: 'whale-creature-fin', fill: 'var(--creature-mark)', d: 'M-16 0q0-3 3-4 1-2 4-2 2-2 5-0.5 3-1 5 1 3-0.2 5 2.5v6q-2 2-5 2-2 1.5-5 0.7-3 1.3-5-0.6-3 0-4.2-1.7-2.8-0.7-2.8-3.4Z' }),
+        createElement('path', { fill: 'var(--creature-body)', d: 'M-14 0q1-5 10-5 7 0 10 2 4-2 6 1 3 0 5-1-0.7 2-4 2 2 0.3 5 0-0.5 2-5 1.7 2 1.4 4 1.1-1.5 2-5 0.6-2 2.7-6 0.6Q2 5-4 5q-9 0-10-5Z' }),
+        createElement('path', { fill: 'none', stroke: 'var(--creature-mark)', strokeWidth: 0.85, d: 'M-10-3q1.5 3.5 0 6m3-6.6q2 2.8 1 6.9m3-6.4q2 3.3 1 6.2m2.5-5.3q1.4 2 1.2 4' }),
+        createElement('path', { className: 'whale-creature-hatch', fill: 'none', d: 'M-12 0l0.5 0.7m5 1 0.5 1m3-3.5 0.5 0.8M4-2l1 0.5' }),
+        createElement('path', { className: 'whale-creature-glow', stroke: 'none', d: 'M-12-1l1.5-1 1 0.8-1.7 1.1ZM-6 0l1.5-1.3 1.2 0.8-1.5 1.5ZM0 1l1.5-1 1.3 0.7-1.5 1.3Z' }),
+        createElement('path', { fill: '#20243b', stroke: 'none', d: 'M7-0.8l1.4 0.6 1.6-0.7-0.7 1.9-1.5 0.2Z' }));
+    }
+
+    const speciesDetail = 'var(--whale-species-detail)';
+    const speciesOutline = { fill: 'none', strokeLinecap: 'round', strokeLinejoin: 'round' };
+    /** @param {number} cx @param {number} cy */
+    const speciesEye = (cx, cy) => createElement('circle', { cx, cy, r: 0.85, fill: '#14283f', stroke: 'none' });
+
+    function turtleArt() {
+      return createElement('g', { className: 'whale-species-art', 'data-whale-art': 'green-turtle' },
+          createElement('path', { d: 'M-9 1Q-17 -5 -18 -2Q-17 1 -13 2L-19 6Q-15 7 -10 4Z' }),
+          createElement('path', { d: 'M8 -2Q12 -8 16 -6Q22 -6 20 -2Q18 1 11 2Z' }),
+          createElement('path', { d: 'M-15 0Q-12 -10 0 -10Q10 -9 12 -1Q10 5 -2 5Q-13 5 -15 0Z', fill: speciesDetail }),
+          createElement('path', { ...speciesOutline, d: 'M-12 -3L-7 -2L-2 -6L4 -5L8 -1L5 3 M-7 -2L-5 3 M4 -5L6 -8 M-2 -6L-4 -9 M-5 3L1 1L5 3 M1 1L2 -5' }),
+          createElement('path', { className: 'whale-flipper', d: 'M7 1Q5 1 2 6Q-1 11 -4 10Q-4 14 2 12Q9 9 11 4Q11 1 7 1Z' }),
+          createElement('circle', { className: 'whale-lights', cx: 16, cy: -4, r: 0.8 }), speciesEye(17, -4));
+    }
+
+    function jellyArt() {
+      return createElement('g', { className: 'whale-species-art', 'data-whale-art': 'moon-jelly' },
+          createElement('path', { ...speciesOutline, d: 'M-8 0Q-12 5 -8 8T-8 15 M-3 2Q1 6 -3 9T-2 16 M3 2Q-1 6 4 9T3 15 M8 0Q11 5 7 7T8 13' }),
+          createElement('path', { d: 'M-13 -2Q-12 -13 0 -14Q12 -13 13 -2Q7 4 0 2Q-8 4 -13 -2Z', opacity: 0.92 }),
+          createElement('path', { ...speciesOutline, d: 'M-10 -5Q0 -1 10 -5 M-8 -8Q-4 -12 1 -11', stroke: speciesDetail, strokeWidth: 1 }),
+          createElement('path', { ...speciesOutline, d: 'M-5 -3a1.5 1.5 0 1 0 0.1 -0.1 M1 -3a1.5 1.5 0 1 0 0.1 -0.1 M-3 -7a1.1 1.1 0 1 0 0.1 -0.1 M2 -7a1.1 1.1 0 1 0 0.1 -0.1', stroke: speciesDetail }),
+          createElement('path', { className: 'whale-lights', d: 'M-12 -2Q0 1 12 -2Q7 2 0 2Q-8 3 -12 -2Z' }));
+    }
+
+    function octopusArt() {
+      return createElement('g', { className: 'whale-species-art', 'data-whale-art': 'reef-octopus' },
+          createElement('path', { ...speciesOutline, className: 'whale-octopus-arms', d: 'M4 0Q0 -1 -5 2T-18 1 M3 4Q-4 14 -12 10Q-16 6 -17 10 M9 4Q8 13 4 10 M11 2Q19 6 17 10', strokeWidth: 2.3 }),
+          createElement('path', { ...speciesOutline, className: 'whale-octopus-arms', d: 'M1 3Q-7 8 -15 5Q-21 3 -21 7 M6 5Q3 13 -3 12 M10 3Q14 9 10 11 M12 0Q20 2 20 5', strokeWidth: 2.3 }),
+          createElement('path', { d: 'M0 3Q-1 -2 4 -4Q1 -13 10 -13Q18 -14 19 -6Q19 -1 14 1Q13 6 7 6Q2 7 0 3Z' }),
+          createElement('path', { ...speciesOutline, d: 'M8 -10Q13 -12 16 -8 M-15 5l1 0m5 5 1 0m5 1 1 0', stroke: speciesDetail, strokeWidth: 1 }),
+          createElement('circle', { className: 'whale-lights', cx: 13, cy: -10, r: 1 }), speciesEye(13, -3), speciesEye(8, -2));
+    }
+
+    /** @param {string} d @param {string} fill @param {string} stroke */
+    function visitorPath(d, fill, stroke) {
+      return createElement('path', {
+        d, fill, stroke, strokeWidth: 1.2, strokeLinecap: 'round', strokeLinejoin: 'round',
+      });
+    }
+
+    function seadragonArt() {
+      const edge = 'light-dark(#355b40, #8bf4bc)';
+      const kelp = 'light-dark(#719557, #266c69)';
+      return [
+        visitorPath('M43 35Q25 26 23 15Q34 19 40 28Q31 15 37 7Q45 12 46 26Q49 11 61 9Q61 19 51 30Z', kelp, edge),
+        visitorPath('M55 38Q66 24 77 25Q76 34 64 40Q75 35 81 43Q71 50 59 45Z', kelp, edge),
+        visitorPath('M35 39Q22 40 15 49Q27 52 40 45M48 43Q43 53 51 60Q56 54 53 45', kelp, edge),
+        visitorPath('M62 19Q57 13 52 16Q47 18 47 25Q49 30 43 33C32 38 32 48 43 50Q56 53 64 48Q73 44 85 51L87 47Q73 36 60 42Q51 46 46 42Q54 37 56 30L62 25L74 27L75 23Z',
+          'light-dark(#d4b96b, #389584)', edge),
+        visitorPath('M42 38Q40 43 46 46M52 30L55 28M63 45L66 43M28 43L35 41M34 21L42 30', 'none', 'light-dark(#5d7848a6, transparent)'),
+        visitorPath('M50 24L51 22M45 35L48 32M44 44L46 46M58 47L61 46M71 44L73 44', 'none', 'light-dark(transparent, #ceff99)'),
+        createElement('circle', { cx: 60, cy: 21, r: 1.75, fill: '#131f34' }),
+      ];
+    }
+
+    function eagleRayArt() {
+      const edge = 'light-dark(#36546e, #99bfff)';
+      return [
+        visitorPath('M46 38C37 45 46 48 35 53Q27 56 18 54', 'none', edge),
+        visitorPath('M48 19Q40 19 26 13Q15 8 10 10Q14 28 36 37L44 45Q48 46 53 40Q79 35 91 12Q86 11 70 17L57 21Q56 16 52 15Z',
+          'light-dark(#779cbb, #334a89)', edge),
+        visitorPath('M48 20Q42 24 44 31L50 36Q55 30 56 20M20 17Q27 24 37 26M65 26Q77 23 83 17', 'none', 'light-dark(#486f8ca6, transparent)'),
+        visitorPath('M16 13Q33 24 40 25M59 25Q73 20 86 14M43 35Q47 40 50 38', 'none', 'light-dark(transparent, #69edec)'),
+        ...[[25, 20, 1.5], [31, 24, 1.1], [37, 22, 1.45], [38, 30, 1.55], [45, 26, 1.1],
+          [48, 34, 1.2], [55, 29, 1.5], [61, 24, 1.25], [63, 30, 1.2], [69, 24, 1.6], [76, 21, 1.2]].map(
+          ([cx, cy, r]) => createElement('circle', { key: cx, cx, cy, r, fill: 'light-dark(#fff1cc, #b9f5ff)' })),
+        createElement('circle', { cx: 49, cy: 19, r: 1.2, fill: '#162536' }),
+        createElement('circle', { cx: 55, cy: 20, r: 1.2, fill: '#162536' }),
+      ];
+    }
+
+    function fireflySquidArt() {
+      const edge = 'light-dark(#62486e, #b1a2ff)';
+      const mantle = 'light-dark(#c996b7, #7b60bd)';
+      return [
+        visitorPath('M64 27Q73 16 84 13Q84 22 89 27Q83 38 69 38Z', mantle, edge),
+        visitorPath('M45 24Q63 12 87 26Q72 37 52 39Q43 39 40 32Q39 28 45 24Z', mantle, edge),
+        visitorPath('M44 25Q37 23 32 28Q29 33 32 38Q38 42 47 35Z', 'light-dark(#efd0d7, #7468ad)', edge),
+        visitorPath('M34 28C20 23 19 16 12 19M33 32Q23 27 17 29M33 35Q22 34 17 39M33 38Q24 43 16 43M37 40C30 49 22 49 14 52',
+          'none', edge),
+        visitorPath('M46 28Q58 21 75 25M51 33Q62 30 70 30M54 37L59 35', 'none', 'light-dark(#925d8fa6, transparent)'),
+        visitorPath('M46 36Q58 34 74 28M49 24Q55 21 63 22', 'none', 'light-dark(transparent, #c3f7ff)'),
+        ...[[13, 19], [16, 51], [36, 36], [47, 34], [55, 33], [63, 31], [71, 29]].map(([cx, cy]) =>
+          createElement('circle', { key: cx, cx, cy, r: cy > 34 ? 2 : 1.5, fill: 'light-dark(#835a9d, #88f4ff)' })),
+        createElement('circle', { cx: 37, cy: 30, r: 2.15, fill: '#1d2246' }),
+        createElement('circle', { cx: 37.5, cy: 29.5, r: 0.65, fill: '#fff1e0' }),
+      ];
+    }
+
     // The host starts a turn before the first step and keeps its sequence
     // through tool calls, model retries and history replay.
     /** @param {Events} events */
@@ -2976,15 +3194,15 @@ window.__ModuleLoader__.load({
       return null;
     }
 
-    /** @param {string | null} encounter */
-    async function loadAndRecordSighting(encounter) {
-      const token = encounter === null ? null : await rewardToken('encounter', encounter);
+    /** @param {string | null} encounter @param {SpeciesId} id */
+    async function loadAndRecordSighting(encounter, id) {
+      const token = encounter === null ? null : await rewardToken('encounter', id === 'shoal' ? encounter : JSON.stringify([id, encounter]));
       const db = await openGrowthDatabase();
       try {
         return await growthTransaction(db, ['species', 'encounters'], token ? 'readwrite' : 'readonly', async tx => {
           const species = tx.objectStore('species');
           const encounters = tx.objectStore('encounters');
-          const record = /** @type {Sighting | undefined} */ (await readGrowthRequest(species.get('shoal')));
+          const record = /** @type {Sighting | undefined} */ (await readGrowthRequest(species.get(id)));
           if (token === null || await readGrowthRequest(encounters.getKey(token)) !== undefined) {
             return { record, changed: false };
           }
@@ -2993,7 +3211,7 @@ window.__ModuleLoader__.load({
             count: (record?.count ?? 0) + 1,
           };
           encounters.add(true, token);
-          species.put(updated, 'shoal');
+          species.put(updated, id);
           return { record: updated, changed: true };
         });
       } finally {
@@ -3001,71 +3219,129 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** @type {SpeciesId[]} */
+    const speciesIds = /** @type {SpeciesId[]} */ (Object.keys(speciesCatalog));
+
+    /** @param {SpeciesId} id @param {boolean} decorative */
+    function guideArt(id, decorative) {
+      const entry = speciesCatalog[id];
+      return createElement('svg', {
+        viewBox: entry.viewBox, 'data-whale-species': id, focusable: 'false',
+        role: decorative ? undefined : 'img', 'aria-label': decorative ? undefined : entry.name,
+        'aria-hidden': decorative || undefined,
+      }, entry.art());
+    }
+
+    /** @param {Element | null | undefined} art @param {SpeciesId} id */
+    function playCreature(art, id) {
+      if (!art || document.hidden) return;
+      const entry = speciesCatalog[id];
+      const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const frames = 'reaction' in entry && entry.reaction ? entry.reaction.map(transform => ({ transform })) : ('motion' in entry ? entry.motion : []);
+      art.getAnimations().forEach(animation => animation.cancel());
+      art.animate(reduced ? [{ opacity: 0.55 }, { opacity: 1 }] : frames,
+        { duration: reduced ? 250 : entry.duration, easing: 'ease-in-out' });
+    }
+
+    /** @param {string} encounter */
+    function encounterPlan(encounter) {
+      // Keep the same draw when the native DSH turn is restored or another tab opens it.
+      let roll = 2166136261;
+      for (const char of encounter) roll = Math.imul(roll ^ char.charCodeAt(0), 16777619);
+      const draw = (roll >>> 0) % 19;
+      const slot = draw < 12 ? Math.floor(draw / 2) : draw < 15 ? draw - 6 : -1;
+      return slot < 0 ? null : { id: speciesIds[slot + 1], wait: 5000 + ((roll >>> 16) % 3000) };
+    }
+
+    /** @param {{ sessionId: string, events: Events, active: boolean, growth: ReturnType<typeof createGrowthStore> }} props */
+    function SpeciesEncounter({ sessionId, events, active, growth }) {
+      const turn = useSyncExternalStore(listener => events.subscribe(listener), () => active ? currentEncounter(events) : null);
+      const key = turn === null ? null : JSON.stringify([sessionId, turn]);
+      const plan = useMemo(() => key === null ? null : encounterPlan(key), [key]);
+      const [ready, setReady] = useState(() => /** @type {string | null} */ (null));
+      const [message, setMessage] = useState(() => '');
+      const button = useRef(/** @type {HTMLButtonElement | null} */ (null));
+      useEffect(() => {
+        if (key === null || plan === null) return;
+        const timer = window.setTimeout(() => setReady(key), plan.wait);
+        return () => window.clearTimeout(timer);
+      }, [key, plan]);
+      if (key === null || !plan || key !== ready) return null;
+      const { id } = plan;
+      const { name } = speciesCatalog[id];
+      return createElement('div', { className: 'whale-encounter' },
+        createElement('button', {
+          ref: button, type: 'button', 'aria-label': '遇见' + name,
+          onClick: () => {
+            playCreature(button.current?.querySelector('svg'), id);
+            void growth.recordSighting(key, id).then(
+              () => setMessage(name + '已记入图鉴'),
+              () => setMessage('图鉴暂时无法保存。'),
+            );
+          },
+        }, guideArt(id, true)), createElement('span', { role: 'status' }, message));
+    }
+
     /** @param {{ sessionId: string, events: Events, active: boolean, growth: ReturnType<typeof createGrowthStore> }} props */
     function FishGuide({ sessionId, events, active, growth }) {
       const dialog = useRef(/** @type {HTMLDialogElement | null} */ (null));
-      const [record, setRecord] = useState(() => /** @type {Sighting | undefined | null | 'loading'} */ ('loading'));
-      const turn = useSyncExternalStore(
-        listener => events.subscribe(listener),
-        () => active ? currentEncounter(events) : null,
-      );
+      const [records, setRecords] = useState(() => /** @type {Map<SpeciesId, Sighting | undefined> | null | 'loading'} */ ('loading'));
+      const turn = useSyncExternalStore(listener => events.subscribe(listener), () => active ? currentEncounter(events) : null);
       useEffect(() => {
         let disposed = false;
         let request = 0;
-        /** @param {string | null} encounter */
-        async function refresh(encounter) {
+        async function reload() {
           const current = ++request;
           try {
-            const saved = await growth.recordSighting(encounter);
-            if (!disposed && current === request) setRecord(saved);
+            const db = await openGrowthDatabase();
+            try {
+              const entries = await growthTransaction(db, ['species'], 'readonly', async tx =>
+                /** @type {[SpeciesId, Sighting][]} */ (await growthEntries(tx.objectStore('species'))));
+              if (!disposed && request === current) setRecords(new Map(entries));
+            } finally { db.close(); }
           } catch {
-            if (!disposed && current === request) setRecord(null);
+            if (!disposed && request === current) setRecords(null);
           }
         }
-        const reload = () => { void refresh(null); };
-        const unsubscribeSpecies = growth.subscribeSpecies(reload);
-        void refresh(turn === null ? null : JSON.stringify([sessionId, turn]));
-        window.addEventListener('focus', reload);
-        const guide = dialog.current;
-        guide?.addEventListener('toggle', reload);
+        const refresh = () => { void reload(); };
+        const unsubscribe = growth.subscribeSpecies(refresh);
+        window.addEventListener('focus', refresh);
+        if (turn !== null) void growth.recordSighting(JSON.stringify([sessionId, turn]), 'shoal').then(refresh, refresh);
+        else refresh();
         return () => {
           disposed = true;
-          unsubscribeSpecies();
-          window.removeEventListener('focus', reload);
-          guide?.removeEventListener('toggle', reload);
+          unsubscribe();
+          window.removeEventListener('focus', refresh);
         };
       }, [sessionId, turn, growth]);
-
-      function play() {
-        const fish = dialog.current?.querySelector('svg');
-        if (!fish) return;
-        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        fish.getAnimations().forEach(animation => animation.cancel());
-        fish.animate(reduced ? [{ opacity: 0.55 }, { opacity: 1 }] : [
-          { transform: 'none' }, { transform: 'translate(12%, -9%) rotate(-15deg)', offset: 0.35 },
-          { transform: 'translate(-5%, 4%) rotate(8deg)' }, { transform: 'none' },
-        ], { duration: reduced ? 250 : 850, easing: 'ease-in-out' });
-      }
-
-      const loading = record === 'loading';
-      const sighting = loading ? undefined : record;
-      const emptyMessage = loading ? '正在读取图鉴…'
-        : record === null ? '图鉴存储暂时不可用，请检查站点存储权限。' : '等待任务时，留意海面游过的鱼群。';
+      const discovered = records instanceof Map ? records.size : 0;
       return createElement('div', null,
         createElement('button', {
           type: 'button', className: 'whale-guide-open', 'aria-haspopup': 'dialog',
           onClick: () => dialog.current?.showModal(),
-        }, sighting ? '图鉴 · ' + speciesCatalog.shoal.name : '生物图鉴'),
+        }, '生物图鉴 ' + discovered + '/' + speciesIds.length),
         createElement('dialog', { ref: dialog, className: 'whale-guide', 'aria-label': '生物图鉴' },
           createElement('header', null, createElement('strong', null, '生物图鉴'),
             createElement('button', { type: 'button', onClick: () => dialog.current?.close() }, '关闭图鉴')),
-          sighting ? createElement('article', null,
-            createElement('svg', { viewBox: '-25 -11 46 22', role: 'img', 'aria-label': speciesCatalog.shoal.name }, fishArt('guide', 0)),
-            createElement('header', null, createElement('strong', null, speciesCatalog.shoal.name + ' · ' + speciesCatalog.shoal.rarity),
-              createElement('button', { type: 'button', onClick: play }, '逗逗它')),
-            createElement('p', null, '鱼的侧线能感知水流变化。邻居一转弯，身边的鱼就能察觉，整群鱼也能很快跟着转向。'),
-            createElement('p', null, '首次发现 ' + sighting.firstSeen + ' · 发现次数 ' + sighting.count))
-            : createElement('p', null, emptyMessage)));
+          records === null ? createElement('p', null, '图鉴存储暂时不可用。') : null,
+          records === 'loading' ? createElement('p', null, '正在读取图鉴…') : null,
+          ...speciesIds.map(id => {
+            const { name, rarity, fact } = speciesCatalog[id];
+            const sighting = records instanceof Map ? records.get(id) : undefined;
+            return createElement('article', { key: id, 'data-whale-guide-entry': id },
+              createElement('header', null, createElement('strong', null, name + ' · ' + rarity)),
+              sighting ? guideArt(id, false) : null,
+              sighting ? createElement('button', {
+                type: 'button',
+                /** @param {MouseEvent} event */
+                onClick: event => {
+                  const element = /** @type {HTMLElement} */ (event.currentTarget);
+                  playCreature(element.closest('article')?.querySelector('svg'), id);
+                },
+              }, '逗逗' + name) : null,
+              createElement('p', null, sighting ? fact : '尚未发现'),
+              sighting ? createElement('p', null, '首次发现 ' + sighting.firstSeen + ' · 发现次数 ' + sighting.count) : null);
+          })));
     }
 
     const lastLetterStatus = { accepted: 'DSH 已接收', queued: '仍在排队', claimed: '已领取' };
@@ -5050,7 +5326,9 @@ window.__ModuleLoader__.load({
           onPickShell: () => { void growth.pickShell(); }, selectedId: selected?.id, detailId,
           selectLetter: id => setSelection(id === selected?.id ? null : { source: letterSource, id }),
         }),
-          view.running ? createElement(OceanScene, { key: sceneId, statusRef }) : null),
+          view.running ? createElement(OceanScene, { key: sceneId, statusRef }) : null,
+          sessionId !== undefined && events !== undefined
+            ? createElement(SpeciesEncounter, { sessionId, events, active: view.running, growth }) : null),
       }) : null,
       sessionId !== undefined && events !== undefined ? createElement(FishGuide, { sessionId, events, active: view.running, growth }) : null);
     }
