@@ -1,4 +1,4 @@
-// The read-only subset used from DSH v0.3.0-rc.5's browser plugin contract.
+// The subset used from DSH v0.3.0-rc.5's browser plugin contract.
 export interface Observable<T> {
   getSnapshot(): T;
   subscribe(listener: () => void): () => void;
@@ -27,7 +27,9 @@ interface EffectScope {
   effect(start: () => () => void): () => void;
 }
 
-type AcceptedCommand = { readonly ok: true; readonly value: { readonly accepted: true } } | { readonly ok: false };
+type RemoteResult<T> = { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: { readonly code: string } };
+type AcceptedCommand = RemoteResult<{ readonly accepted: true }>;
 
 export interface SessionBinding {
   readonly ctx: EffectScope;
@@ -37,6 +39,7 @@ export interface SessionBinding {
     prompt(content: { type: 'text'; text: string }[], mode: 'queue', signal: undefined, requestId: string): Promise<AcceptedCommand>;
     readonly projections: {
       faceOf(key: 'inbox'): Observable<Inbox | undefined>;
+      faceOf(key: 'subagentCatalog'): Observable<readonly SubagentCatalogEntry[] | undefined>;
       seqOf(key: 'inbox'): number | undefined;
     };
   };
@@ -131,14 +134,39 @@ interface SubagentAddress {
 
 export type SessionAddress = { readonly kind: 'session'; readonly sessionId: string } | SubagentAddress;
 
+export interface SubagentCatalogEntry {
+  readonly id: string;
+  readonly mode: SubagentAddress['mode'] | 'external';
+  readonly label?: string;
+  readonly name?: string;
+}
+
+export interface JobRow {
+  readonly id: string;
+  readonly label: string;
+  readonly owner?: string;
+  readonly status: 'running' | 'stopping' | 'completed' | 'killed' | 'failed';
+}
+
+export type TaskAction = 'session/follow' | 'session/cancel' | 'session/projections' | 'job/list' | 'job/kill' | 'subagents/interruptByUser';
+
 export interface ClientContext extends EffectScope {
   on(event: 'connection/reset', listener: () => void): () => void;
   readonly sessions: { binding(id: string): SessionBinding | undefined };
+  readonly uiSession: {
+    whenAccess(sessionId: string, action: TaskAction, callback: () => () => void): () => void;
+  };
   readonly connection: {
     readonly state: Observable<'connected' | 'connecting' | 'disconnected' | undefined>;
     readonly generation: Observable<{ readonly id: number } | undefined>;
   };
-  readonly remote: { readonly session: {
+  readonly remote: {
+    readonly job: {
+      list(request: { readonly sessionId: string }, signal: AbortSignal): AsyncIterable<{ readonly type: 'rows'; readonly jobs: readonly JobRow[] }>;
+      kill(request: { readonly sessionId: string; readonly jobId: string }): Promise<RemoteResult<{ readonly outcome: 'requested' | 'already-finished' }>>;
+    };
+    readonly subagents: { interruptByUser(childSessionId: string): Promise<AcceptedCommand> };
+    readonly session: {
     projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<
       | { readonly ok: false }
       | { readonly ok: true; readonly value: null
@@ -147,7 +175,7 @@ export interface ClientContext extends EffectScope {
     >;
     follow(request: {
       readonly address: SessionAddress;
-      readonly assistantStream: true;
+      readonly assistantStream?: true;
       readonly maxMessages: number;
       readonly turnWindow: { readonly minMessages: number; readonly minTurns: number };
     }, signal: AbortSignal): AsyncIterable<FollowFrame>;

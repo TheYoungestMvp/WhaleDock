@@ -982,7 +982,8 @@ window.__ModuleLoader__.load({
     /** @typedef {{ mode: 'urgent' | 'queue', accepted?: boolean, canceled?: boolean, postmark?: StepLocation }} UrgentSubmission */
     /** @typedef {{ id: string, text: string, submission: UrgentSubmission }} PriorUrgentDraft */
     /** @typedef {{ id: string, text: string, oldIds: string[], stop?: StopRequest, submission?: UrgentSubmission, previous?: PriorUrgentDraft[] }} UrgentDraft */
-    /** @typedef {{ sessionId: string, binding: SessionBinding, connection: ClientContext['connection'] }} UrgentSession */
+    /** @typedef {Pick<ClientContext, 'connection' | 'remote' | 'uiSession'>} TaskHost */
+    /** @typedef {{ sessionId: string, binding: SessionBinding, taskHost: TaskHost }} UrgentSession */
 
     const urgentStopTimeout = 10_000;
 
@@ -1043,6 +1044,253 @@ window.__ModuleLoader__.load({
       return useSyncExternalStore(observe.subscribe, observe.getSnapshot);
     }
 
+    /** @typedef {import('./dsh-contract').TaskAction} TaskAction */
+    /** @typedef {import('./dsh-contract').JobRow} JobRow */
+    /** @typedef {import('./dsh-contract').SubagentCatalogEntry} SubagentCatalogEntry */
+    /** @typedef {'loading' | 'unavailable' | 'denied'} TaskReadFailure */
+    /** @template T @typedef {{ state: TaskReadFailure } | { state: 'ready', value: T }} TaskRead */
+
+    /** @param {TaskHost} host @param {string} id @param {TaskAction} action */
+    function useTaskAccess({ uiSession }, id, action) {
+      const [allowed, setAllowed] = useState(() => /** @type {boolean | undefined} */ (undefined));
+      useEffect(() => {
+        let active = true;
+        setAllowed(false);
+        const dispose = uiSession.whenAccess(id, action, () => {
+          setAllowed(true);
+          return () => { if (active) setAllowed(false); };
+        });
+        return () => { active = false; dispose(); };
+      }, [uiSession, id, action]);
+      return allowed;
+    }
+
+    /** Recheck the native permission in the same call stack as the user action.
+     * @param {TaskHost} host @param {string} id @param {TaskAction} action */
+    function canStopTask({ uiSession, connection }, id, action) {
+      if (!navigator.onLine || connection.state.getSnapshot() !== 'connected') return false;
+      let allowed = false;
+      const release = uiSession.whenAccess(id, action, () => {
+        allowed = true;
+        return () => {};
+      });
+      release();
+      return allowed;
+    }
+
+    /** @param {unknown} error */
+    const accessDenied = error => error !== null && typeof error === 'object'
+      && 'code' in error && (error.code === 'remote-access/denied' || error.code === 'gateway/interactions-forbidden');
+
+    /** @template Frame, Value
+     * @param {TaskHost['connection']} connection @param {boolean | undefined} allowed
+     * @param {(signal: AbortSignal) => AsyncIterable<Frame>} open
+     * @param {(previous: Value | undefined, frame: Frame) => Value | undefined} consume */
+    function useTaskStream(connection, allowed, open, consume) {
+      const online = useBoundSnapshot(connection.state) === 'connected';
+      const generation = useBoundSnapshot(connection.generation)?.id;
+      const observed = useRef(/** @type {{ generation?: number, open: typeof open, read: TaskRead<Value> } | undefined} */ (undefined));
+      const [, setObserved] = useState(() => observed.current);
+      useEffect(() => {
+        if (!online || allowed !== true) return;
+        const controller = new AbortController();
+        /** @param {TaskRead<Value>} read */
+        function publish(read) {
+          if (controller.signal.aborted) return;
+          observed.current = { generation, open, read };
+          setObserved(observed.current);
+        }
+        publish({ state: 'loading' });
+        void (async () => {
+          try {
+            let previous;
+            for await (const frame of open(controller.signal)) {
+              const next = consume(previous, frame);
+              if (next !== undefined && next !== previous) publish({ state: 'ready', value: next });
+              previous = next;
+            }
+            publish({ state: 'unavailable' });
+          } catch (error) {
+            publish({ state: accessDenied(error) ? 'denied' : 'unavailable' });
+          }
+        })();
+        return () => {
+          controller.abort();
+          if (observed.current?.open === open) observed.current = undefined;
+        };
+      }, [online, generation, allowed, open, consume]);
+
+      /** @returns {TaskRead<Value>} */
+      function readCurrent() {
+        if (allowed === false) return { state: 'denied' };
+        if (connection.state.getSnapshot() !== 'connected') return { state: 'unavailable' };
+        const current = observed.current;
+        return allowed === true && current?.open === open && current.generation === connection.generation.getSnapshot()?.id
+          ? current.read : { state: 'loading' };
+      }
+      return { read: readCurrent(), readCurrent };
+    }
+
+    /** @typedef {'requested' | 'unconfirmed' | 'denied' | 'unavailable'} TaskStopPhase */
+    /** @param {string | number | undefined} attempt */
+    function useTaskStop(attempt) {
+      const latest = useRef(/** @type {{ attempt: string | number, phase: TaskStopPhase } | undefined} */ (undefined));
+      const [request, setRequest] = useState(() => latest.current);
+      return {
+        phase: request?.attempt === attempt ? request?.phase : undefined,
+        /** @param {() => Promise<unknown>} send */
+        async dispatch(send) {
+          if (attempt === undefined || latest.current?.attempt === attempt) return;
+          const pending = /** @type {const} */ ({ attempt, phase: 'requested' });
+          latest.current = pending;
+          setRequest(pending);
+          let result;
+          try {
+            await send();
+            return;
+          } catch (error) {
+            result = error;
+          }
+          if (latest.current !== pending) return;
+          const phase = accessDenied(result) ? 'denied'
+            : result !== null && typeof result === 'object' && 'code' in result && result.code === 'job/not-found'
+              ? 'unavailable' : 'unconfirmed';
+          latest.current = { attempt, phase };
+          setRequest(latest.current);
+        },
+      };
+    }
+
+    /** @param {TaskReadFailure} state */
+    function taskReadLabel(state) {
+      if (state === 'denied') return '无权查看';
+      return state === 'loading' ? '正在加载' : '状态待核实';
+    }
+
+    /** @param {string} name @param {...unknown} children */
+    function taskSection(name, ...children) {
+      return createElement('section', { role: 'group', 'aria-label': name, style: { minWidth: 0 } },
+        createElement('strong', null, name), ...children);
+    }
+
+    /** @param {{ name: string, status: string, phase?: TaskStopPhase, onStop?: () => void }} props */
+    function TaskRow({ name, status, phase, onStop }) {
+      const stopLabel = phase === 'denied' ? '无权停止' : phase === 'unavailable' ? '当前不可停止'
+        : phase === 'unconfirmed' ? '停止结果待核实' : '停止待确认';
+      return createElement('li', { style: { marginBlock: '0.25rem' } },
+        createElement('span', null, name), ' · ', createElement('span', { role: 'status' }, phase === undefined ? status : stopLabel),
+        onStop === undefined || phase !== undefined ? null
+          : createElement('button', { type: 'button', onClick: onStop, style: { marginInlineStart: '0.35rem' } }, '请求停止'));
+    }
+
+    /** @param {{ host: TaskHost, sessionId: string, row: JobRow, name: string, allowed: boolean | undefined,
+     * readCurrent: () => TaskRead<readonly JobRow[]> }} props */
+    function JobTask({ host, sessionId, row, name, allowed, readCurrent }) {
+      const stop = useTaskStop(row.id);
+      const running = row.status === 'running';
+      const stoppable = row.owner === sessionId;
+      const statuses = { running: '运行中', stopping: '停止待确认', completed: '已结束', killed: '已停止', failed: '已结束（失败）' };
+
+      function requestStop() {
+        const current = readCurrent();
+        if (current.state !== 'ready' || !current.value.some(job => job.id === row.id && job.status === 'running' && job.owner === sessionId)
+          || !canStopTask(host, sessionId, 'job/kill')) return;
+        void stop.dispatch(async () => {
+          const result = await host.remote.job.kill({ sessionId, jobId: row.id });
+          if (!result.ok) throw result.error;
+        });
+      }
+
+      return createElement(TaskRow, {
+        name, phase: running ? stop.phase : undefined,
+        status: !running ? statuses[row.status] : !stoppable ? '运行中 · 当前不可停止'
+          : allowed === false ? '运行中 · 无权停止' : statuses.running,
+        onStop: running && stoppable && allowed === true ? requestStop : undefined,
+      });
+    }
+
+    /** @param {readonly JobRow[] | undefined} previous @param {{ readonly jobs: readonly JobRow[] }} frame */
+    const acceptJobRoster = (previous, frame) => frame.jobs;
+
+    /** @param {{ host: TaskHost, sessionId: string }} props */
+    function BackgroundTasks({ host, sessionId }) {
+      const visible = useTaskAccess(host, sessionId, 'job/list');
+      const allowed = useTaskAccess(host, sessionId, 'job/kill');
+      const open = useMemo(() => (/** @type {AbortSignal} */ signal) => host.remote.job.list({ sessionId }, signal), [host, sessionId]);
+      const { read, readCurrent } = useTaskStream(host.connection, visible, open, acceptJobRoster);
+      return taskSection('后台任务', read.state !== 'ready'
+        ? createElement('div', { role: 'status' }, read.state === 'unavailable' ? '后台任务状态待核实。' : taskReadLabel(read.state) + '后台任务。')
+        : read.value.length === 0 ? createElement('div', { role: 'status' }, '当前没有可见的后台任务。')
+          : createElement('ul', { style: taskListStyle }, ...read.value.map(row => createElement(JobTask, {
+            key: row.id, host, sessionId, row, allowed, readCurrent,
+            name: read.value.some(other => other !== row && other.label === row.label) ? `${row.label} · ${row.id}` : row.label || row.id,
+          }))));
+    }
+
+    const taskListStyle = { maxHeight: '10rem', overflowY: 'auto', marginBlock: '0.25rem', paddingInlineStart: '1.2rem' };
+    /** @typedef {{ kind: 'running' | 'ended' | 'stopped', seq: number } | { kind: 'idle' | 'unknown' }} ChildStatus */
+
+    /** @param {ChildStatus | undefined} previous @param {import('./dsh-contract').FollowFrame} frame @returns {ChildStatus | undefined} */
+    function readChildStatus(previous, frame) {
+      if (frame.type !== 'snapshot' && frame.type !== 'event') return previous;
+      const event = frame.type === 'snapshot'
+        ? frame.records.findLast(({ event }) => !event.data.inherited && (event.type === 'turn/start' || event.type === 'turn/end'))?.event
+        : frame.event;
+      if (event?.data.inherited !== true && event?.type === 'turn/start') return { kind: 'running', seq: event.seq };
+      if (event?.data.inherited !== true && event?.type === 'turn/end') {
+        return { kind: event.data.reason?.kind === 'aborted' ? 'stopped' : 'ended', seq: event.seq };
+      }
+      return frame.type === 'snapshot' ? { kind: frame.hasMore ? 'unknown' : 'idle' } : previous;
+    }
+
+    /** @param {{ host: TaskHost, sessionId: string, child: SubagentCatalogEntry, canReadCatalog: boolean }} props */
+    function ChildTask({ host, sessionId, child, canReadCatalog }) {
+      const visible = useTaskAccess(host, child.id, 'session/follow');
+      const allowed = useTaskAccess(host, child.id, 'subagents/interruptByUser');
+      const { id, mode } = child;
+      const name = [child.name, child.label].filter((value, index, values) => value && index === values.indexOf(value)).join(' · ') || id;
+      const open = useMemo(() => (/** @type {AbortSignal} */ signal) => host.remote.session.follow({
+        address: { kind: 'subagent', parentSessionId: sessionId, childSessionId: id, mode: mode === 'external' ? 'unknown' : mode },
+        maxMessages: 1, turnWindow: { minMessages: 1, minTurns: 1 },
+      }, signal), [host, sessionId, id, mode]);
+      const local = mode === 'one-shot' || mode === 'continuable';
+      const { read, readCurrent } = useTaskStream(host.connection, local && canReadCatalog ? visible : undefined, open, readChildStatus);
+      const state = read.state === 'ready' ? read.value : undefined;
+      const turn = state?.kind === 'running' ? state.seq : undefined;
+      const stop = useTaskStop(turn);
+
+      function requestStop() {
+        const current = readCurrent();
+        if (current.state !== 'ready' || current.value.kind !== 'running' || current.value.seq !== turn
+          || !canStopTask(host, sessionId, 'session/projections') || !canStopTask(host, id, 'session/follow')
+          || !canStopTask(host, id, 'subagents/interruptByUser')) return;
+        void stop.dispatch(async () => {
+          const result = await host.remote.subagents.interruptByUser(id);
+          if (!result.ok) throw result.error;
+        });
+      }
+
+      const labels = { running: allowed === false ? '运行中 · 无权停止' : '运行中', stopped: '已停止',
+        ended: '已结束', idle: '当前没有运行中的轮次', unknown: '状态待核实' };
+      const status = !local ? '当前不可停止 · DSH 未提供可操作的本地子会话'
+        : read.state !== 'ready' ? taskReadLabel(read.state) : labels[read.value.kind];
+      return createElement(TaskRow, { name, status, phase: stop.phase, onStop: turn !== undefined && allowed === true ? requestStop : undefined });
+    }
+
+    /** @param {{ host: TaskHost, sessionId: string, binding: SessionBinding }} props */
+    function ChildTasks({ host, sessionId, binding }) {
+      const visible = useTaskAccess(host, sessionId, 'session/projections');
+      const online = useBoundSnapshot(host.connection.state) === 'connected';
+      const children = useBoundSnapshot(binding.session.projections.faceOf('subagentCatalog'));
+      return taskSection('子 Agent', visible === false ? createElement('div', { role: 'status' }, '无权查看子 Agent。')
+        : !online ? createElement('div', { role: 'status' }, '子 Agent 状态待核实。')
+          : visible !== true || children === undefined ? createElement('div', { role: 'status' }, '正在加载子 Agent。')
+            : children.length === 0 ? createElement('div', { role: 'status' }, '当前没有子 Agent。')
+              : createElement('ul', { style: taskListStyle }, ...children.map(child => createElement(ChildTask, {
+                key: child.id, host, sessionId, child, canReadCatalog: visible,
+              }))));
+    }
+
     /** @param {UrgentSubmission | undefined} submission @param {Letter | undefined} letter @param {boolean} reconciling */
     function urgentDeliveryLabel(submission, letter, reconciling) {
       if (submission === undefined) return '紧急稿待确认。';
@@ -1100,9 +1348,12 @@ window.__ModuleLoader__.load({
     }
 
     /** @param {UrgentSession & { mailbox: Mailbox, letters: ReturnType<typeof observeLetters> }} props */
-    function UrgentDelivery({ sessionId, binding, connection, mailbox, letters }) {
+    function UrgentDelivery({ sessionId, binding, taskHost, mailbox, letters }) {
+      const { connection } = taskHost;
       const snapshot = useBoundSnapshot(binding.session);
       const events = useBoundSnapshot(binding.eventSource);
+      const frontVisible = useTaskAccess(taskHost, sessionId, 'session/follow');
+      const frontStoppable = useTaskAccess(taskHost, sessionId, 'session/cancel');
       const ready = !mailbox.reconciling && snapshot.openState === 'open';
       const foreground = snapshot.running ? activeTurn(events.entries) : undefined;
       const [draft, setDraft] = useState(() => loadUrgentDraft(sessionId));
@@ -1111,6 +1362,7 @@ window.__ModuleLoader__.load({
       const [storageUnavailable, setStorageUnavailable] = useState(() => false);
       const [confirmNewDraft, setConfirmNewDraft] = useState(() => false);
       const [open, setOpen] = useState(() => draft !== undefined);
+      const [tasksOpened, setTasksOpened] = useState(() => open);
       const [now, setNow] = useState(() => Date.now());
       const stop = draft?.stop;
       const newerTurn = stop?.outcome !== undefined && foreground !== undefined && foreground.startSeq > stop.startSeq;
@@ -1187,7 +1439,8 @@ window.__ModuleLoader__.load({
         const currentSnapshot = binding.session.getSnapshot();
         const turn = activeTurn(binding.eventSource.getSnapshot().entries);
         if (current === undefined || current.submission !== undefined || foreground === undefined
-          || !ready || letters.readCurrent().reconciling || connection.state.getSnapshot() !== 'connected' || !navigator.onLine
+          || !ready || letters.readCurrent().reconciling || !canStopTask(taskHost, sessionId, 'session/follow')
+          || !canStopTask(taskHost, sessionId, 'session/cancel')
           || !currentSnapshot.running || turn?.startSeq !== foreground.startSeq
           || currentSnapshot.openState !== 'open' || currentSnapshot.removed || currentSnapshot.subagent
           || binding.session.sessionId !== sessionId
@@ -1268,17 +1521,29 @@ window.__ModuleLoader__.load({
           onClick(/** @type {{ preventDefault(): void }} */ event) {
             event.preventDefault();
             setOpen(!open);
+            setTasksOpened(true);
             if (draftRef.current !== undefined) return;
             save({ id: crypto.randomUUID(), text: '', oldIds: currentIds });
           },
         }, '紧急投递'),
         draft === undefined ? null : createElement('div', { style: { display: 'grid', gap: '0.4rem', paddingBlock: '0.35rem' } },
           createElement('div', { role: 'status' }, '旧消息仍可能继续执行。停止前台任务不会暂存旧信。'),
-          createElement('div', { role: 'status', 'data-whale-urgent-foreground': true },
-            foregroundLabel(stop, snapshot.running, ready, timedOut)),
-          ready && newerTurn ? createElement('div', { role: 'status' }, '新一轮前台任务正在运行。') : null,
-          stop !== undefined && stop.outcome === undefined && timedOut
-            ? createElement('div', null, '可查看原生会话手动处理当前任务。') : null,
+          createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 12rem), 1fr))', gap: '0.6rem' } },
+            taskSection('前台任务',
+              createElement('div', { role: 'status', 'data-whale-urgent-foreground': true },
+                frontVisible === false ? '无权查看前台任务。' : foregroundLabel(stop, snapshot.running, ready && frontVisible === true, timedOut)),
+              frontVisible === true && ready && newerTurn ? createElement('div', { role: 'status' }, '新一轮前台任务正在运行。') : null,
+              frontVisible === true && stop !== undefined && stop.outcome === undefined && timedOut
+                ? createElement('div', null, '可查看原生会话手动处理当前任务。') : null,
+              frontVisible === true && ready && snapshot.running && frontStoppable === false
+                ? createElement('div', { role: 'status' }, '无权停止前台任务。') : null,
+              frontVisible === true && frontStoppable === true && ready && snapshot.running && foreground === undefined
+                ? createElement('div', { role: 'status' }, '当前不可停止，正在核对前台轮次。') : null,
+              frontVisible === true && frontStoppable === true && (stop === undefined || newerTurn) && draft.submission === undefined
+                ? createElement('button', { type: 'button', disabled: !ready || foreground === undefined, onClick: requestStop },
+                  newerTurn ? '请求停止当前前台任务' : '请求停止前台任务') : null),
+            tasksOpened ? createElement(BackgroundTasks, { host: taskHost, sessionId }) : null,
+            tasksOpened ? createElement(ChildTasks, { host: taskHost, sessionId, binding }) : null),
           createElement('label', null, '紧急稿', createElement('textarea', {
             value: draft.text, rows: 3, readOnly: draft.submission !== undefined, style: { display: 'block', width: '100%', boxSizing: 'border-box', resize: 'vertical' },
             onChange(/** @type {{ currentTarget: HTMLTextAreaElement }} */ event) {
@@ -1291,10 +1556,6 @@ window.__ModuleLoader__.load({
             urgentDeliveryLabel(draft.submission, submittedLetter, mailbox.reconciling)),
           storageUnavailable ? createElement('div', { role: 'status' }, '浏览器无法保存紧急稿，本页仍保留稿件。') : null,
           createElement('div', { style: { display: 'flex', gap: '0.4rem', flexWrap: 'wrap' } },
-          (stop === undefined || newerTurn) && draft.submission === undefined ? createElement('button', {
-            type: 'button', disabled: !ready || foreground === undefined,
-            onClick: requestStop,
-          }, newerTurn ? '请求停止当前前台任务' : '请求停止前台任务') : null,
           createElement('button', {
             type: 'button',
             onClick: () => setReviewed(reviewStamp),
@@ -1364,6 +1625,8 @@ window.__ModuleLoader__.load({
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
     function apply(ctx) {
+      const { connection, uiSession, remote: { job, session, subagents } } = ctx;
+      const taskHost = { connection, uiSession, remote: { job, session, subagents } };
       /** @type {Map<import('./dsh-contract').SessionBinding, { receipts: ReturnType<typeof observeReceipts>, letters: ReturnType<typeof observeLetters>, urgent: UrgentSession, stop: () => void }>} */
       const byBinding = new Map();
       /** @type {Map<string, ReturnType<typeof createLetterHistory>>} */
@@ -1398,13 +1661,13 @@ window.__ModuleLoader__.load({
               if (!oldest.done) inactiveLetterHistories.delete(oldest.value);
             }
           });
-          const observers = { receipts, letters, urgent: { sessionId, binding, connection: ctx.connection }, stop };
+          const observers = { receipts, letters, urgent: { sessionId, binding, taskHost }, stop };
           byBinding.set(binding, observers);
           return observers;
         },
       }, ReceiptDock));
     }
 
-    return { inject: ['slots', 'sessions', 'conversation', 'connection', 'remote', 'remote.session'], apply };
+    return { inject: ['slots', 'sessions', 'conversation', 'connection', 'uiSession', 'remote', 'remote.session', 'remote.job', 'remote.subagents'], apply };
   },
 });
