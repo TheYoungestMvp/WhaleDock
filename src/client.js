@@ -1188,13 +1188,14 @@ window.__ModuleLoader__.load({
     function JobTask({ host, sessionId, row, name, allowed, readCurrent }) {
       const stop = useTaskStop(row.id);
       const running = row.status === 'running';
-      const stoppable = row.owner === sessionId;
+      const stoppable = row.owner === undefined || row.owner === sessionId;
       const statuses = { running: '运行中', stopping: '停止待确认', completed: '已结束', killed: '已停止', failed: '已结束（失败）' };
 
       function requestStop() {
         const current = readCurrent();
-        if (current.state !== 'ready' || !current.value.some(job => job.id === row.id && job.status === 'running' && job.owner === sessionId)
-          || !canStopTask(host, sessionId, 'job/kill')) return;
+        if (current.state !== 'ready' || !current.value.some(job => job.id === row.id && job.status === 'running'
+          && (job.owner === undefined || job.owner === sessionId))
+          || !canStopTask(host, sessionId, 'job/list') || !canStopTask(host, sessionId, 'job/kill')) return;
         void stop.dispatch(async () => {
           const result = await host.remote.job.kill({ sessionId, jobId: row.id });
           if (!result.ok) throw result.error;
@@ -1202,7 +1203,8 @@ window.__ModuleLoader__.load({
       }
 
       return createElement(TaskRow, {
-        name, phase: running ? stop.phase : undefined,
+        name: row.owner === undefined ? `${name} · 无所属会话` : name,
+        phase: running ? stop.phase : undefined,
         status: !running ? statuses[row.status] : !stoppable ? '运行中 · 当前不可停止'
           : allowed === false ? '运行中 · 无权停止' : statuses.running,
         onStop: running && stoppable && allowed === true ? requestStop : undefined,
@@ -1228,19 +1230,24 @@ window.__ModuleLoader__.load({
     }
 
     const taskListStyle = { maxHeight: '10rem', overflowY: 'auto', marginBlock: '0.25rem', paddingInlineStart: '1.2rem' };
-    /** @typedef {{ kind: 'running' | 'ended' | 'stopped', seq: number } | { kind: 'idle' | 'unknown' }} ChildStatus */
+    /** @typedef {{ kind: 'running', since: number } | { kind: 'ended' | 'stopped' | 'idle' | 'unknown' }} ChildStatus */
 
     /** @param {ChildStatus | undefined} previous @param {import('./dsh-contract').FollowFrame} frame @returns {ChildStatus | undefined} */
     function readChildStatus(previous, frame) {
-      if (frame.type !== 'snapshot' && frame.type !== 'event') return previous;
-      const event = frame.type === 'snapshot'
-        ? frame.records.findLast(({ event }) => !event.data.inherited && (event.type === 'turn/start' || event.type === 'turn/end'))?.event
-        : frame.event;
-      if (event?.data.inherited !== true && event?.type === 'turn/start') return { kind: 'running', seq: event.seq };
-      if (event?.data.inherited !== true && event?.type === 'turn/end') {
-        return { kind: event.data.reason?.kind === 'aborted' ? 'stopped' : 'ended', seq: event.seq };
+      if (frame.type === 'snapshot') {
+        const { subagent, subagentTiming: timing } = frame.projections.values;
+        if (subagent == null || timing === undefined) return { kind: 'unknown' };
+        // A message-bounded opening window can omit the current turn start.
+        if (timing.active !== undefined) return { kind: 'running', since: timing.active.since };
+        if (timing.lastTurnCompleted === undefined) return { kind: 'idle' };
+        const end = frame.records.findLast(({ event }) => event.type === 'turn/end'
+          && event.seq >= subagent.seq && event.time === timing.lastTurnEndedAt)?.event;
+        return { kind: end?.data.reason?.kind === 'aborted' ? 'stopped' : 'ended' };
       }
-      return frame.type === 'snapshot' ? { kind: frame.hasMore ? 'unknown' : 'idle' } : previous;
+      if (frame.type !== 'event' || frame.event.data.inherited === true) return previous;
+      if (frame.event.type === 'turn/start') return { kind: 'running', since: frame.event.time };
+      if (frame.event.type === 'turn/end') return { kind: frame.event.data.reason?.kind === 'aborted' ? 'stopped' : 'ended' };
+      return previous;
     }
 
     /** @param {{ host: TaskHost, sessionId: string, child: SubagentCatalogEntry, canReadCatalog: boolean }} props */
@@ -1256,12 +1263,12 @@ window.__ModuleLoader__.load({
       const local = mode === 'one-shot' || mode === 'continuable';
       const { read, readCurrent } = useTaskStream(host.connection, local && canReadCatalog ? visible : undefined, open, readChildStatus);
       const state = read.state === 'ready' ? read.value : undefined;
-      const turn = state?.kind === 'running' ? state.seq : undefined;
+      const turn = state?.kind === 'running' ? state.since : undefined;
       const stop = useTaskStop(turn);
 
       function requestStop() {
         const current = readCurrent();
-        if (current.state !== 'ready' || current.value.kind !== 'running' || current.value.seq !== turn
+        if (current.state !== 'ready' || current.value.kind !== 'running' || current.value.since !== turn
           || !canStopTask(host, sessionId, 'session/projections') || !canStopTask(host, id, 'session/follow')
           || !canStopTask(host, id, 'subagents/interruptByUser')) return;
         void stop.dispatch(async () => {

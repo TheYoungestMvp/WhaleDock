@@ -120,8 +120,21 @@ type AttemptFrame =
   | { readonly type: 'chunk'; readonly attemptId: string; readonly time: number; readonly chunk: ModelChunk }
   | { readonly type: 'end'; readonly attemptId: string; readonly outcome: { readonly kind: 'abandoned' } | { readonly kind: 'committed'; readonly seq: number } };
 
+interface FollowProjections {
+  readonly values: {
+    readonly subagent?: { readonly seq: number } | null;
+    readonly subagentTiming?: {
+      readonly active?: { readonly since: number };
+      readonly lastTurnCompleted?: boolean;
+      readonly lastTurnEndedAt?: number;
+    };
+  };
+}
+
 type FollowFrame =
-  | { readonly type: 'snapshot'; readonly hasMore: boolean; readonly records: readonly { readonly event: SessionEvent }[]; readonly assistantStream?: { readonly activeAttempt?: AttemptOpening & { readonly stream: readonly StreamRecord[] } } }
+  | { readonly type: 'snapshot'; readonly hasMore: boolean; readonly records: readonly { readonly event: SessionEvent }[];
+    readonly projections: FollowProjections;
+    readonly assistantStream?: { readonly activeAttempt?: AttemptOpening & { readonly stream: readonly StreamRecord[] } } }
   | { readonly type: 'event'; readonly event: SessionEvent }
   | { readonly type: 'assistant-stream'; readonly frame: AttemptFrame };
 
@@ -167,19 +180,20 @@ export interface ClientContext extends EffectScope {
     };
     readonly subagents: { interruptByUser(childSessionId: string): Promise<AcceptedCommand> };
     readonly session: {
-    projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<
-      | { readonly ok: false }
-      | { readonly ok: true; readonly value: null
-        | { readonly kind: 'migration-required' }
-        | { readonly kind: 'sequenced'; readonly asOfSeq: number; readonly values: { readonly inbox?: Inbox } } }
-    >;
-    follow(request: {
-      readonly address: SessionAddress;
-      readonly assistantStream?: true;
-      readonly maxMessages: number;
-      readonly turnWindow: { readonly minMessages: number; readonly minTurns: number };
-    }, signal: AbortSignal): AsyncIterable<FollowFrame>;
-  } };
+      projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<
+        | { readonly ok: false }
+        | { readonly ok: true; readonly value: null
+          | { readonly kind: 'migration-required' }
+          | { readonly kind: 'sequenced'; readonly asOfSeq: number; readonly values: { readonly inbox?: Inbox } } }
+      >;
+      follow(request: {
+        readonly address: SessionAddress;
+        readonly assistantStream?: true;
+        readonly maxMessages: number;
+        readonly turnWindow: { readonly minMessages: number; readonly minTurns: number };
+      }, signal: AbortSignal): AsyncIterable<FollowFrame>;
+    };
+  };
   readonly conversation: { input: { for(scope: EffectScope): { state: Observable<InputState> } } };
   readonly slots: {
     inject(name: 'conversation.input.dock', register: () => () => void): void;
