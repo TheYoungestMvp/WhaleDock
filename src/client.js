@@ -559,6 +559,7 @@ window.__ModuleLoader__.load({
     }
 
     const decorationPoints = { none: 0, shell: 2, star: 4 };
+    const dailyDeliveryRewardLimit = 2;
     /** @typedef {keyof typeof decorationPoints} Decoration */
     /** @typedef {{ id: string, time: number, followUp: boolean }} GrowthDelivery */
     /** @typedef {{ points: number, deliveries: number, shells: number, firstFollowUp: boolean, equipped: Decoration }} SavedGrowth */
@@ -570,9 +571,15 @@ window.__ModuleLoader__.load({
     /** @type {SavedGrowth} */
     const emptyGrowth = { points: 0, deliveries: 0, shells: 0, firstFollowUp: false, equipped: 'none' };
 
+    /** @param {{ deliveries?: number, shells?: number, firstDelivery?: boolean, firstFollowUp?: boolean }} rewards */
+    function growthRewardPoints({ deliveries = 0, shells = 0, firstDelivery = false, firstFollowUp = false }) {
+      return deliveries + shells + Number(firstDelivery) + Number(firstFollowUp);
+    }
+
     const growthArchiveFormat = 'whale-express-growth';
     const growthArchiveVersion = 1;
     const growthArchiveMaxBytes = 32 * 1024 * 1024;
+    const growthArchiveMimeType = 'application/json';
     const canFingerprintRewards = globalThis.crypto?.subtle !== undefined;
     const archiveSecureContextMessage = '请使用本机地址或 HTTPS 打开 DSH 后使用成长存档。';
     const speciesCatalog = { shoal: { name: '海蓝鱼', rarity: '常见' } };
@@ -637,7 +644,7 @@ window.__ModuleLoader__.load({
         requireArchive(typeof token === 'string' && /^[a-f0-9]{64}$/u.test(token) && !tokens.has(token), message);
         tokens.add(token);
       }
-      return [...tokens];
+      return [...tokens].sort();
     }
 
     /** @param {unknown} value @returns {GrowthArchive} */
@@ -684,25 +691,42 @@ window.__ModuleLoader__.load({
       let awardedShells = 0;
       for (const day of rewards.days) {
         const { date, deliveries: awarded, shellPicked } = archiveFields(day, ['date', 'deliveries', 'shellPicked'], growthMessage);
-        requireArchive(archiveDate(date) && !days.has(date) && archiveCount(awarded) && awarded <= 2
-          && typeof shellPicked === 'boolean', growthMessage);
+        requireArchive(archiveDate(date) && !days.has(date) && archiveCount(awarded)
+          && awarded <= dailyDeliveryRewardLimit && typeof shellPicked === 'boolean'
+          && (awarded > 0 || shellPicked), growthMessage);
         days.set(date, { date, deliveries: awarded, shellPicked });
         awardedDeliveries += awarded;
         awardedShells += Number(shellPicked);
       }
       const deliveryTokens = archiveTokens(rewards.deliveries);
       const encounters = archiveTokens(rewards.encounters);
+      const firstDelivery = deliveries > 0;
       requireArchive(deliveryTokens.length === deliveries && awardedDeliveries <= deliveries && awardedShells === shells
-        && points === awardedDeliveries + shells + Number(deliveries > 0) + Number(firstFollowUp), growthMessage);
+        && (!firstDelivery || awardedDeliveries > 0)
+        && points === growthRewardPoints({ deliveries: awardedDeliveries, shells, firstDelivery, firstFollowUp }), growthMessage);
       requireArchive(species.reduce((count, sighting) => count + sighting.count, 0) === encounters.length, speciesMessage);
 
       return {
         format: growthArchiveFormat, version: growthArchiveVersion, savedAt,
         growth: { points, deliveries, shells, firstFollowUp },
         decorations: { equipped, unlocked: expectedUnlocked },
-        species,
-        rewards: { days: [...days.values()], deliveries: deliveryTokens, encounters },
+        species: species.sort((a, b) => a.id.localeCompare(b.id)),
+        rewards: {
+          days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)),
+          deliveries: deliveryTokens,
+          encounters,
+        },
       };
+    }
+
+    /** @param {GrowthArchive} archive */
+    function growthArchiveContent({ growth, decorations, species, rewards }) {
+      return JSON.stringify({ growth, decorations, species, rewards });
+    }
+
+    /** @param {GrowthArchive} archive */
+    function compactGrowthArchive(archive) {
+      return new Blob([JSON.stringify(archive)], { type: growthArchiveMimeType });
     }
 
     /** @param {string} text */
@@ -754,24 +778,25 @@ window.__ModuleLoader__.load({
             ?? { deliveries: 0, shellPicked: false };
           days.set(date, day);
         }
-        if (day.deliveries < 2) {
+        const awardedDelivery = day.deliveries < dailyDeliveryRewardLimit;
+        if (awardedDelivery) {
           day.deliveries += 1;
-          state.points += 1;
           progress.put(day, date);
         }
-        if (state.deliveries === 0) state.points += 1;
+        state.points += growthRewardPoints({
+          deliveries: Number(awardedDelivery),
+          firstDelivery: state.deliveries === 0,
+          firstFollowUp: followUp && !state.firstFollowUp,
+        });
         state.deliveries += 1;
-        if (followUp && !state.firstFollowUp) {
-          state.firstFollowUp = true;
-          state.points += 1;
-        }
+        state.firstFollowUp ||= followUp;
       }
 
       if (change?.kind === 'shell' && !todayState.shellPicked) {
         todayState.shellPicked = true;
         progress.put(todayState, today);
         state.shells += 1;
-        state.points += 1;
+        state.points += growthRewardPoints({ shells: 1 });
         changed = true;
       } else if (change?.kind === 'equip' && state.equipped !== change.decoration
         && state.points >= decorationPoints[change.decoration]) {
@@ -955,6 +980,10 @@ window.__ModuleLoader__.load({
     /** @param {IDBTransaction} tx @param {GrowthArchive} incoming */
     async function replaceGrowthArchive(tx, incoming) {
       const backup = await readGrowthArchive(tx);
+      // Check inside the write transaction so another window's import cannot replace its own backup.
+      if (growthArchiveContent(backup) === growthArchiveContent(incoming)) return false;
+      requireArchive(compactGrowthArchive(backup).size <= growthArchiveMaxBytes,
+        '覆盖前备份超过 32 MB，无法生成可导入的备份。');
       const progress = tx.objectStore('progress');
       const species = tx.objectStore('species');
       const deliveries = tx.objectStore('deliveries');
@@ -973,6 +1002,7 @@ window.__ModuleLoader__.load({
       for (const token of backup.rewards.encounters) encounters.put(false, token);
       for (const token of incoming.rewards.deliveries) deliveries.put(true, token);
       for (const token of incoming.rewards.encounters) encounters.put(true, token);
+      return true;
     }
 
     function createGrowthStore() {
@@ -1101,12 +1131,15 @@ window.__ModuleLoader__.load({
           /** @type {Promise<GrowthArchive | undefined>} */ (readGrowthRequest(tx.objectStore('archive').get(archiveBackupKey)))),
         /** @param {GrowthArchive} incoming */
         async replaceArchive(incoming) {
-          await archiveTransaction(growthArchiveStores, 'readwrite', tx => replaceGrowthArchive(tx, incoming));
+          const replaced = await archiveTransaction(growthArchiveStores, 'readwrite', tx => replaceGrowthArchive(tx, incoming));
           if (!disposed) {
-            notifySpecies();
-            channel?.postMessage('archive');
+            if (replaced) {
+              notifySpecies();
+              channel?.postMessage('archive');
+            }
             await schedule();
           }
+          return replaced;
         },
         dispose() {
           disposed = true;
@@ -3276,9 +3309,8 @@ window.__ModuleLoader__.load({
 
     /** @param {GrowthArchive} archive @param {boolean} backup */
     function downloadGrowthArchive(archive, backup) {
-      const type = 'application/json';
-      let file = new Blob([JSON.stringify(archive, null, 2) + '\n'], { type });
-      if (file.size > growthArchiveMaxBytes) file = new Blob([JSON.stringify(archive)], { type });
+      let file = new Blob([JSON.stringify(archive, null, 2) + '\n'], { type: growthArchiveMimeType });
+      if (file.size > growthArchiveMaxBytes) file = compactGrowthArchive(archive);
       requireArchive(file.size <= growthArchiveMaxBytes, '当前存档超过 32 MB，无法生成可导入的文件。');
       const link = document.createElement('a');
       const url = URL.createObjectURL(file);
@@ -3368,9 +3400,9 @@ window.__ModuleLoader__.load({
       function confirm() {
         if (archive === null) return;
         void run(async () => {
-          await growth.replaceArchive(archive);
+          const replaced = await growth.replaceArchive(archive);
           setArchive(null);
-          setNotice('成长存档已导入。可下载覆盖前备份。');
+          setNotice(replaced ? '成长存档已导入。可下载覆盖前备份。' : '存档与本机进度一致。');
         }, '无法保存导入结果，请检查站点存储后重试。', '现有进度已保留。');
       }
 
