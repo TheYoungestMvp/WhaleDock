@@ -14,6 +14,7 @@ export interface SessionSnapshot {
   readonly pendingSubmissions: readonly PendingSubmission[];
   readonly awaitingFirstTurn: boolean;
   readonly running: boolean;
+  readonly removed: boolean;
   readonly openState: 'cold' | 'loading' | 'open' | 'error';
   readonly subagent?: { readonly address: SubagentAddress } | null;
 }
@@ -30,6 +31,7 @@ export interface SessionBinding {
   readonly ctx: EffectScope;
   readonly session: Observable<SessionSnapshot> & {
     readonly sessionId: string;
+    cancel(): Promise<{ readonly ok: true; readonly value: { readonly accepted: true } } | { readonly ok: false }>;
     readonly projections: {
       faceOf(key: 'inbox'): Observable<Inbox | undefined>;
       seqOf(key: 'inbox'): number | undefined;
@@ -60,7 +62,7 @@ export type StreamRecord =
 
 export interface InboxMessage {
   readonly id: string;
-  readonly source: { readonly kind: string; readonly rpcId?: string };
+  readonly source: { readonly kind: string; readonly rpcId?: string; readonly clientTimeZone?: string };
   readonly content: readonly { readonly type: string; readonly text?: string }[];
 }
 
@@ -93,22 +95,26 @@ export type QueueRequest = { readonly sessionId: string } & (
   | { readonly kind: 'mutate'; readonly selection: QueueSelection; readonly action: QueueAction }
   | { readonly kind: 'prepare-merge'; readonly selections: readonly MergeSelection[]; readonly text: string }
   | { readonly kind: 'merge'; readonly permit: string }
+  | { readonly kind: 'urgent'; readonly requestId: string; readonly text: string; readonly mode: 'urgent' | 'queue'; readonly queueRevision: number; readonly turnStart: number | null; readonly timeZone: string }
   | { readonly kind: 'merge-status'; readonly permit: string; readonly afterSeq: number; readonly spanVerified: boolean; readonly selections: readonly MergeSelection[]; readonly text: string }
 );
 
 export type QueueResult = { readonly kind: 'capabilities'; readonly edit: boolean; readonly reorder: boolean }
   | { readonly kind: 'applied' | 'changed' | 'missing' | 'unknown' | 'unavailable' | 'invalid' }
   | { readonly kind: 'merge-ready'; readonly permit: string; readonly afterSeq: number; readonly spanVerified: boolean }
-  | { readonly kind: 'merge-applied' | 'merge-not-applied' }
+  | { readonly kind: 'merge-applied' | 'merge-not-applied' | 'urgent-accepted' | 'urgent-stale' | 'urgent-recheck' }
   | { readonly kind: 'merge-conflict'; readonly conflicts: readonly MergeConflict[] }
   | { readonly kind: 'merge-manual'; readonly reason: 'queues' | 'span' | 'unsupported' | 'snapshot' };
 
 type RpcResult = { readonly ok: true; readonly value: unknown } | { readonly ok: false };
 
 export interface HostAgent {
+  readonly status: string;
+  followup(message: InboxMessage & { readonly role: 'user' }): void;
   readonly session: {
     readonly header: { readonly origin?: string };
     readonly seq: number;
+    readonly inheritedEventCount: number;
     readEvents(from: number, to: number): Promise<readonly SessionEvent[]>;
   };
   readonly inbox: {
@@ -144,6 +150,7 @@ export interface SessionEvent {
   readonly data: {
     readonly id?: string;
     readonly turn?: number;
+    readonly reason?: { readonly kind: string };
     readonly step?: number;
     readonly source?: InboxMessage['source'];
     readonly content?: InboxMessage['content'];
@@ -230,6 +237,7 @@ export interface ClientContext extends EffectScope {
 interface ReactExports {
   createElement<Props>(type: string | ((props: Props) => unknown), props: Props | null, ...children: unknown[]): unknown;
   useId(): string;
+  useMemo<T>(factory: () => T, dependencies: readonly unknown[]): T;
   useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
   useState<T>(initial: () => T): [T, (value: T) => void];
   useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;

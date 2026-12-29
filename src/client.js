@@ -2,7 +2,7 @@
 window.__ModuleLoader__.load({
   id: 'whale-express',
   factory(loadModule) {
-    const { createElement, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } = loadModule('react');
+    const { createElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } = loadModule('react');
 
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').SessionSnapshot>} SessionSource */
     /** @typedef {import('./dsh-contract').Observable<import('./dsh-contract').InputState>} InputSource */
@@ -529,7 +529,7 @@ window.__ModuleLoader__.load({
     /** @typedef {'collect' | 'deliver' | 'return'} CourierMotion */
     /** @typedef {({ kind: 'deliver', step: string } | { kind: 'collect' | 'return', step?: undefined }) & { seq: number, ids: string[] }} MotionCue */
     /** @typedef {MotionCue & { beat: number, startedAt: number }} CourierAction */
-    /** @typedef {{ letters: Letter[], reconciling: boolean, partial: boolean, action?: CourierAction, queueRevision?: number }} Mailbox */
+    /** @typedef {{ letters: Letter[], reconciling: boolean, partial: boolean, action?: CourierAction, queueRevision?: number, pendingOrder: string[] }} Mailbox */
 
     const courierDuration = { collect: 1600, deliver: 1200, return: 1000 };
     const courierStatus = { collect: 'claimed', return: 'queued' };
@@ -712,7 +712,7 @@ window.__ModuleLoader__.load({
       const listeners = new Set();
       const { known, observed, acceptedEchoes, confirmedCancellations, confirmedResponses } = history;
       /** @type {Mailbox} */
-      let mailbox = { letters: [], reconciling: true, partial: false };
+      let mailbox = { letters: [], reconciling: true, partial: false, pendingOrder: [] };
       let fold = foldInbox(false, known);
       let needsQueueBaseline = false;
       let historyGeneration = session.getSnapshot().openState === 'open' ? connection.generation.getSnapshot()?.id : undefined;
@@ -921,7 +921,7 @@ window.__ModuleLoader__.load({
         const updated = {
           letters: next, reconciling: !current || (projectionSeq !== undefined && !synchronized),
           partial: eventSource.getSnapshot().hasMore, action,
-          queueRevision: projection === undefined ? undefined : projectionSeq,
+          queueRevision: projection === undefined ? undefined : projectionSeq, pendingOrder: [...pending.keys()],
         };
         if (JSON.stringify(updated) === JSON.stringify(mailbox)) return;
         mailbox = updated;
@@ -983,6 +983,10 @@ window.__ModuleLoader__.load({
       publish();
       return {
         getSnapshot: () => mailbox,
+        readCurrent() {
+          if (!disposed) publish();
+          return mailbox;
+        },
         /** @param {() => void} listener */
         subscribe(listener) {
           listeners.add(listener);
@@ -1953,8 +1957,412 @@ window.__ModuleLoader__.load({
       return createElement('time', { className: 'whale-express-time', dateTime: `PT${seconds}S` }, `已等待 ${seconds} 秒`);
     }
 
-    /** @param {{ receipts?: ReturnType<typeof observeReceipts>, letters?: ReturnType<typeof observeLetters>, management?: QueueManagement }} props */
-    function ReceiptDock({ receipts, letters, management }) {
+    /** @typedef {import('./dsh-contract').SessionBinding} SessionBinding */
+    /** @typedef {{ turn: number, startSeq: number, deadline: number, received?: boolean, outcome?: string }} StopRequest */
+    /** @typedef {{ mode: 'urgent' | 'queue', accepted?: boolean, canceled?: boolean, postmark?: StepLocation }} UrgentSubmission */
+    /** @typedef {{ id: string, text: string, submission: UrgentSubmission }} PriorUrgentDraft */
+    /** @typedef {{ id: string, text: string, oldIds: string[], stop?: StopRequest, submission?: UrgentSubmission, previous?: PriorUrgentDraft[] }} UrgentDraft */
+    /** @typedef {{ sessionId: string, binding: SessionBinding, connection: ClientContext['connection'] }} UrgentSession */
+
+    const urgentStopTimeout = 10_000;
+
+    /** @param {ReturnType<SessionBinding['eventSource']['getSnapshot']>['entries']} entries */
+    function activeTurn(entries) {
+      const event = entries.findLast(entry => entry.type === 'event'
+        && (entry.event.type === 'turn/start' || entry.event.type === 'turn/end'))?.event;
+      if (event?.type === 'turn/start' && event.data.turn !== undefined) {
+        return { turn: event.data.turn, startSeq: event.seq };
+      }
+    }
+
+    /** @param {StopRequest | undefined} request @param {boolean} running @param {boolean} ready @param {boolean} timedOut */
+    function foregroundLabel(request, running, ready, timedOut) {
+      if (request?.outcome === 'aborted') return 'DSH 已确认该轮前台任务停止。';
+      if (request?.outcome !== undefined) return 'DSH 已确认该轮前台任务结束。';
+      if (request === undefined) return !ready ? '前台状态待核实。' : running ? '前台任务正在运行。' : '当前无运行中的前台任务。';
+      if (timedOut) return '等待前台停止超时，前台尚未确认停止。';
+      if (request.received) return 'DSH 已受理停止请求，等待前台停止。';
+      return request.received === false ? '停止请求结果待核实。' : '正在请求停止前台任务。';
+    }
+
+    /** @param {string} sessionId */
+    const urgentStorageKey = sessionId => 'whale-express:urgent:' + sessionId;
+
+    /** @param {string} sessionId @returns {UrgentDraft | undefined} */
+    function loadUrgentDraft(sessionId) {
+      try {
+        const raw = sessionStorage.getItem(urgentStorageKey(sessionId));
+        if (raw === null) return undefined;
+        const draft = JSON.parse(raw);
+        if (typeof draft.id === 'string' && typeof draft.text === 'string'
+          && Array.isArray(draft.oldIds) && draft.oldIds.every(/** @param {unknown} id */ id => typeof id === 'string')) {
+          if (Array.isArray(draft.previous)) {
+            draft.previous = draft.previous.filter(/** @param {PriorUrgentDraft | null} entry */ entry => entry !== null
+              && typeof entry.id === 'string' && typeof entry.text === 'string'
+              && (entry.submission?.mode === 'urgent' || entry.submission?.mode === 'queue'));
+          } else {
+            delete draft.previous;
+          }
+          return draft;
+        }
+      } catch {
+        // A browser storage failure cannot silently create a new submission for an old draft.
+      }
+      return undefined;
+    }
+
+    /** @param {string} sessionId @param {UrgentDraft} draft */
+    function storeUrgentDraft(sessionId, draft) {
+      sessionStorage.setItem(urgentStorageKey(sessionId), JSON.stringify(draft));
+    }
+
+    /** @param {Letter} letter */
+    const letterIdentity = letter => letter.requestId ?? letter.id;
+
+    /** @template T @param {import('./dsh-contract').Observable<T>} source */
+    function useBoundSnapshot(source) {
+      const observe = useMemo(() => ({
+        subscribe: source.subscribe.bind(source),
+        getSnapshot: source.getSnapshot.bind(source),
+      }), [source]);
+      return useSyncExternalStore(observe.subscribe, observe.getSnapshot);
+    }
+
+    /** @param {UrgentSubmission | undefined} submission @param {Letter | undefined} letter @param {boolean} reconciling */
+    function urgentDeliveryLabel(submission, letter, reconciling) {
+      if (submission === undefined) return '紧急稿待确认。';
+      const postmark = submission.postmark ?? letter?.postmark;
+      if (postmark !== undefined) return '新信已写入' + stepLabel(postmark) + '。';
+      if (submission.canceled || letter?.status === 'canceled') return '新信已从队列撤回。';
+      if (!reconciling && letter?.status === 'claimed') return '新信已领取，等待写入。';
+      if (!reconciling && letter?.status === 'queued') return '新信已进入下一轮队列。';
+      if (submission.accepted || letter?.status === 'accepted') return 'DSH 已接收新信，当前去向待核实。';
+      return '新信原提交待核实。';
+    }
+
+    /** @param {UrgentSubmission} submission @param {Letter | undefined} letter */
+    function reconcileUrgentSubmission(submission, letter) {
+      if (letter === undefined || submission.postmark !== undefined || submission.canceled) return submission;
+      if (letter.postmark !== undefined) {
+        const { turn, step } = letter.postmark;
+        return { ...submission, accepted: true, postmark: { turn, step } };
+      }
+      if (letter.status === 'canceled') return { ...submission, accepted: true, canceled: true };
+      if (!submission.accepted && (letter.status !== 'unknown' || letter.lastStatus !== undefined)) {
+        return { ...submission, accepted: true };
+      }
+      return submission;
+    }
+
+    /** @param {Mailbox} mailbox */
+    function pendingLetterIds(mailbox) {
+      return mailbox.letters.filter(letter => letter.status === 'queued' || letter.status === 'claimed'
+        || letter.status === 'accepted' || letter.lastStatus !== undefined).map(letterIdentity);
+    }
+
+    /** @param {Mailbox} mailbox @param {UrgentDraft | undefined} draft @param {string[]} currentIds */
+    function urgentReviewRows(mailbox, draft, currentIds) {
+      const byId = new Map(mailbox.letters.map(letter => [letterIdentity(letter), letter]));
+      const oldIds = new Set(draft?.oldIds ?? []);
+      if (draft?.submission === undefined) for (const id of currentIds) oldIds.add(id);
+      const byMessageId = new Map(mailbox.letters.map(letter => [letter.id, letterIdentity(letter)]));
+      const orderedIds = [...new Set([
+        ...mailbox.pendingOrder.map(id => byMessageId.get(id) ?? id).filter(id => oldIds.has(id)),
+        ...oldIds,
+      ])];
+      return orderedIds.map(id => {
+        const letter = byId.get(id);
+        const destination = letter?.target === 'next-step' ? '本轮下一步 · ' : letter?.target === 'next-turn' ? '下一轮 · ' : '';
+        const status = letter?.postmark === undefined ? letterStatus[letter?.status ?? 'unknown'] : '已写入' + stepLabel(letter.postmark);
+        return { id, text: letter?.text ?? '旧消息', destination, status };
+      });
+    }
+
+    /** @param {Mailbox} mailbox @param {ReturnType<typeof urgentReviewRows>} rows
+     * @param {boolean} running @param {ReturnType<typeof activeTurn>} foreground @param {StopRequest | undefined} stop */
+    function urgentReviewStamp(mailbox, rows, running, foreground, stop) {
+      return JSON.stringify([mailbox.queueRevision, rows, running, foreground?.startSeq, stop?.startSeq, stop?.outcome]);
+    }
+
+    /** @param {UrgentSession & { mailbox: Mailbox, letters: ReturnType<typeof observeLetters> }} props */
+    function UrgentDelivery({ sessionId, binding, connection, mailbox, letters }) {
+      const snapshot = useBoundSnapshot(binding.session);
+      const events = useBoundSnapshot(binding.eventSource);
+      const ready = !mailbox.reconciling && snapshot.openState === 'open';
+      const foreground = snapshot.running ? activeTurn(events.entries) : undefined;
+      const [draft, setDraft] = useState(() => loadUrgentDraft(sessionId));
+      const [reviewed, setReviewed] = useState(() => /** @type {string | null} */ (null));
+      const [needsReview, setNeedsReview] = useState(() => false);
+      const [rejectedReview, setRejectedReview] = useState(() => /** @type {string | null} */ (null));
+      const [asQueue, setAsQueue] = useState(() => false);
+      const [storageUnavailable, setStorageUnavailable] = useState(() => false);
+      const [confirmNewDraft, setConfirmNewDraft] = useState(() => false);
+      const [open, setOpen] = useState(() => draft !== undefined);
+      const [now, setNow] = useState(() => Date.now());
+      const stop = draft?.stop;
+      const newerTurn = stop?.outcome !== undefined && foreground !== undefined && foreground.startSeq > stop.startSeq;
+      const timedOut = stop !== undefined && stop.outcome === undefined && now >= stop.deadline;
+      const draftRef = useRef(draft);
+      const mounted = useRef(false);
+      useEffect(() => {
+        mounted.current = true;
+        /** @param {StorageEvent} event */
+        function refresh(event) {
+          if (event.key !== urgentStorageKey(sessionId)) return;
+          const saved = loadUrgentDraft(sessionId);
+          draftRef.current = saved;
+          setDraft(saved);
+          setReviewed(null);
+          setNeedsReview(true);
+        }
+        window.addEventListener('storage', refresh);
+        return () => {
+          mounted.current = false;
+          window.removeEventListener('storage', refresh);
+        };
+      }, [sessionId]);
+      const currentIds = useMemo(() => pendingLetterIds(mailbox), [mailbox.letters]);
+
+      /** @param {UrgentDraft} next @param {boolean} [requireDurable] */
+      function save(next, requireDurable = false) {
+        let stored = false;
+        try {
+          storeUrgentDraft(sessionId, next);
+          stored = true;
+        } catch {
+          // Keep the draft available in this view, but require durable identity before dispatch.
+        }
+        setStorageUnavailable(!stored);
+        if (stored || !requireDurable) {
+          draftRef.current = next;
+          setDraft(next);
+        }
+        return stored;
+      }
+
+      useEffect(() => {
+        const current = draftRef.current;
+        if (current === undefined || current.submission !== undefined) return;
+        const ids = [...new Set([...current.oldIds, ...currentIds])];
+        if (ids.length > current.oldIds.length) save({ ...current, oldIds: ids });
+      }, [currentIds]);
+
+      useEffect(() => {
+        if (stop === undefined || stop.outcome !== undefined) return;
+        const timer = setTimeout(() => setNow(Date.now()), Math.max(0, stop.deadline - Date.now()));
+        return () => clearTimeout(timer);
+      }, [stop?.deadline, stop?.outcome]);
+
+      useEffect(() => {
+        const current = draftRef.current;
+        const request = current?.stop;
+        if (current === undefined || request === undefined || request.outcome !== undefined || !ready) return;
+        const ending = events.entries.find(({ type, event }) => type === 'event' && event.seq > request.startSeq
+          && event.type === 'turn/end' && event.data.turn === request.turn)?.event;
+        if (ending?.data.reason?.kind !== undefined) {
+          save({ ...current, stop: { ...request, outcome: ending.data.reason.kind } });
+        }
+      }, [events, ready, stop?.startSeq]);
+
+      const byRequestId = new Map(mailbox.letters.map(letter => [letter.requestId, letter]));
+      const submittedLetter = draft?.submission === undefined ? undefined : byRequestId.get(draft.id);
+      useEffect(() => {
+        const current = draftRef.current;
+        if (current === undefined) return;
+        const submission = current.submission === undefined ? undefined
+          : reconcileUrgentSubmission(current.submission, byRequestId.get(current.id));
+        const previous = current.previous?.map(entry => {
+          const settled = reconcileUrgentSubmission(entry.submission, byRequestId.get(entry.id));
+          return settled === entry.submission ? entry : { ...entry, submission: settled };
+        });
+        if (submission !== current.submission || previous?.some((entry, index) => entry !== current.previous?.[index])) {
+          save({ ...current, submission, previous });
+        }
+      }, [mailbox.letters, draft?.id]);
+
+      if (snapshot.subagent || snapshot.removed) return null;
+
+      async function requestStop() {
+        const current = draftRef.current;
+        const currentSnapshot = binding.session.getSnapshot();
+        const turn = activeTurn(binding.eventSource.getSnapshot().entries);
+        if (current === undefined || current.submission !== undefined || foreground === undefined
+          || !ready || letters.readCurrent().reconciling || connection.state.getSnapshot() !== 'connected' || !navigator.onLine
+          || !currentSnapshot.running || turn?.startSeq !== foreground.startSeq
+          || currentSnapshot.openState !== 'open' || currentSnapshot.removed || currentSnapshot.subagent
+          || binding.session.sessionId !== sessionId
+          || (current.stop !== undefined && (current.stop.outcome === undefined || turn.startSeq <= current.stop.startSeq))) return;
+        const request = { ...turn, deadline: Date.now() + urgentStopTimeout };
+        setAsQueue(false);
+        setNow(Date.now());
+        save({ ...current, stop: request });
+        let received = false;
+        try {
+          const result = await binding.session.cancel();
+          received = result.ok && result.value.accepted;
+        } catch {
+          // DSH cancels by session. Only the observed end of the displayed turn settles its status.
+        }
+        const latest = draftRef.current;
+        if (mounted.current && latest?.stop?.startSeq === request.startSeq && latest.stop.deadline === request.deadline) {
+          save({ ...latest, stop: { ...latest.stop, received } });
+        }
+      }
+
+      const reviewRows = urgentReviewRows(mailbox, draft, currentIds);
+      const reviewStamp = urgentReviewStamp(mailbox, reviewRows, snapshot.running, foreground, stop);
+      const reviewCurrent = ready && reviewed === reviewStamp && rejectedReview !== reviewStamp;
+      const mayConvert = newerTurn || (stop !== undefined && stop.outcome === undefined && (timedOut || stop.received === false));
+      const maySend = reviewCurrent && mailbox.queueRevision !== undefined && !storageUnavailable && nonEmpty(draft?.text)
+        && (asQueue ? mayConvert : !snapshot.running && (stop === undefined || stop.outcome !== undefined));
+
+      async function submitUrgent() {
+        const current = draftRef.current;
+        const actual = binding.session.getSnapshot();
+        if (!maySend || current === undefined || current.submission !== undefined || !nonEmpty(current.text)
+          || connection.state.getSnapshot() !== 'connected' || !navigator.onLine || actual.openState !== 'open'
+          || actual.subagent || actual.removed || binding.session.sessionId !== sessionId
+          || (!asQueue && actual.running)) return;
+        const currentMailbox = letters.readCurrent();
+        const currentRows = urgentReviewRows(currentMailbox, current, pendingLetterIds(currentMailbox));
+        const currentTurn = actual.running ? activeTurn(binding.eventSource.getSnapshot().entries) : undefined;
+        if (currentMailbox.reconciling || currentMailbox.queueRevision === undefined
+          || urgentReviewStamp(currentMailbox, currentRows, actual.running, currentTurn, current.stop) !== reviewed) return;
+        const submission = /** @type {UrgentSubmission} */ ({ mode: asQueue ? 'queue' : 'urgent' });
+        // Record intent before invoking DSH. The saved draft id is also the native prompt request id.
+        if (!save({ ...current, submission }, true)) return;
+        try {
+          const result = await connection.rpc.call('/whale-express', 'queue', {
+            kind: 'urgent', sessionId, text: current.text, requestId: current.id, mode: submission.mode,
+            queueRevision: currentMailbox.queueRevision, turnStart: currentTurn?.startSeq ?? null,
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          }, AbortSignal.timeout(8000));
+          const latest = draftRef.current;
+          if (!result.ok || result.value === null || typeof result.value !== 'object' || !('kind' in result.value)) return;
+          const stale = result.value.kind === 'urgent-stale';
+          if (stale || result.value.kind === 'urgent-recheck') {
+            if (mounted.current && latest?.id === current.id) {
+              if (save({ ...latest, submission: undefined }, true)) {
+                setRejectedReview(stale ? reviewed : null);
+                setReviewed(null);
+                setNeedsReview(true);
+              }
+            } else {
+              const stored = loadUrgentDraft(sessionId);
+              if (stored?.id === current.id && stored.submission !== undefined && !stored.submission.accepted) {
+                storeUrgentDraft(sessionId, { ...stored, submission: undefined });
+                window.dispatchEvent(new StorageEvent('storage', { key: urgentStorageKey(sessionId) }));
+              }
+            }
+            return;
+          }
+          if (result.value.kind !== 'urgent-accepted' || !mounted.current || latest === undefined) return;
+          if (latest.id === current.id && latest.submission !== undefined) {
+            save({ ...latest, submission: { ...latest.submission, accepted: true } });
+          } else if (latest.previous?.some(entry => entry.id === current.id)) {
+            const previous = latest.previous.map(entry => entry.id === current.id
+              ? { ...entry, submission: { ...entry.submission, accepted: true } } : entry);
+            save({ ...latest, previous });
+          }
+        } catch {
+          // Loss of the reply is ambiguous. The existing mailbox reconciles the original id.
+        }
+      }
+
+      function startNewDraft() {
+        const current = draftRef.current;
+        const submission = current?.submission;
+        if (current === undefined || submission === undefined) return;
+        const settled = submission.postmark !== undefined || submission.canceled;
+        if (!settled && !confirmNewDraft) return;
+        const previous = settled ? current.previous : [
+          ...current.previous ?? [], { id: current.id, text: current.text, submission },
+        ];
+        if (!save({ id: crypto.randomUUID(), text: '', oldIds: currentIds, previous }, true)) return;
+        setReviewed(null);
+        setAsQueue(false);
+        setConfirmNewDraft(false);
+      }
+
+      const reviewText = reviewed === null && !needsReview ? '查看旧消息队列' : '重新核对旧消息队列';
+      return createElement('details', { 'data-whale-urgent': true, open },
+        createElement('summary', {
+          onClick(/** @type {{ preventDefault(): void }} */ event) {
+            event.preventDefault();
+            setOpen(!open);
+            if (draftRef.current !== undefined) return;
+            save({ id: crypto.randomUUID(), text: '', oldIds: currentIds });
+          },
+        }, '紧急投递'),
+        draft === undefined ? null : createElement('div', { style: { display: 'grid', gap: '0.4rem', paddingBlock: '0.35rem' } },
+          createElement('div', { role: 'status' }, '旧消息仍可能继续执行。停止前台任务不会暂存旧信。'),
+          createElement('div', { role: 'status', 'data-whale-urgent-foreground': true },
+            foregroundLabel(stop, snapshot.running, ready, timedOut)),
+          ready && newerTurn ? createElement('div', { role: 'status' }, '新一轮前台任务正在运行。') : null,
+          stop !== undefined && stop.outcome === undefined && timedOut
+            ? createElement('div', null, '可查看原生会话手动处理当前任务。') : null,
+          createElement('label', null, '紧急稿', createElement('textarea', {
+            value: draft.text, rows: 3, readOnly: draft.submission !== undefined, style: { display: 'block', width: '100%', boxSizing: 'border-box', resize: 'vertical' },
+            onChange(/** @type {{ currentTarget: HTMLTextAreaElement }} */ event) {
+              const current = draftRef.current;
+              const text = event.currentTarget.value;
+              if (current !== undefined && current.submission === undefined && current.text !== text) {
+                // Browser tab duplication can copy the unsent draft. Different text needs a different submission identity.
+                save({ ...current, id: crypto.randomUUID(), text });
+              }
+            },
+          })),
+          createElement('div', { role: 'status', 'data-whale-urgent-delivery': true },
+            draft.submission?.mode === 'queue' ? '普通排队 · ' : '',
+            urgentDeliveryLabel(draft.submission, submittedLetter, mailbox.reconciling)),
+          storageUnavailable ? createElement('div', { role: 'status' }, '浏览器无法保存紧急稿，本页仍保留稿件。') : null,
+          createElement('div', { style: { display: 'flex', gap: '0.4rem', flexWrap: 'wrap' } },
+          (stop === undefined || newerTurn) && draft.submission === undefined ? createElement('button', {
+            type: 'button', disabled: !ready || foreground === undefined,
+            onClick: requestStop,
+          }, newerTurn ? '请求停止当前前台任务' : '请求停止前台任务') : null,
+          createElement('button', {
+            type: 'button', disabled: !ready || reviewStamp === rejectedReview,
+            onClick: () => { setReviewed(reviewStamp); setRejectedReview(null); setNeedsReview(false); },
+          }, reviewText),
+          mayConvert && !asQueue && draft.submission === undefined ? createElement('button', {
+            type: 'button', onClick: () => setAsQueue(true),
+          }, '转为普通排队') : null),
+          reviewed === null ? null : createElement('div', null,
+            createElement('div', null, mailbox.reconciling ? '正在核对 DSH 队列。' : '需要处理时，可使用 DSH 原生队列和聊天中的待投递插话。'),
+            reviewRows.length === 0 && reviewCurrent && mailbox.queueRevision !== undefined
+              ? createElement('div', null, '当前没有待处理旧信。') : null,
+            createElement('ul', { style: { maxHeight: '9rem', overflowY: 'auto', marginBlock: '0.25rem' } },
+              ...reviewRows.map(({ id, text, destination, status }) =>
+                createElement('li', { key: id, 'data-whale-urgent-old': true }, text, ' · ', destination, status)))),
+          (needsReview || (reviewed !== null && ready && !reviewCurrent)) && draft.submission === undefined
+            ? createElement('div', { role: 'status' }, '会话状态有变化，请重新核对旧消息队列。') : null,
+          asQueue && draft.submission === undefined && mayConvert
+            ? createElement('div', { role: 'status' }, '原任务可能继续运行。确认后，新信将进入 DSH 普通队列。') : null,
+          reviewed !== null && draft.submission === undefined ? createElement('div', { style: { display: 'flex', gap: '0.4rem', flexWrap: 'wrap' } },
+            createElement('button', { type: 'button', disabled: !maySend, onClick: submitUrgent },
+              asQueue ? '确认转为普通排队' : '确认发送紧急信'),
+            asQueue ? createElement('button', { type: 'button', onClick: () => setAsQueue(false) }, '继续等待') : null,
+          ) : null,
+          draft.submission === undefined ? null : draft.submission.postmark !== undefined || draft.submission.canceled
+            ? createElement('button', { type: 'button', onClick: startNewDraft }, '新建紧急稿')
+            : confirmNewDraft ? createElement('div', null,
+              createElement('p', null, '原稿将只读保留，继续核对原提交。'),
+              createElement('button', { type: 'button', onClick: startNewDraft }, '确认另建空白紧急稿'),
+              createElement('button', { type: 'button', onClick: () => setConfirmNewDraft(false) }, '保留当前稿件'))
+              : createElement('button', { type: 'button', onClick: () => setConfirmNewDraft(true) }, '另建空白紧急稿'),
+          ...(draft.previous ?? []).map(entry => createElement('div', { key: entry.id },
+            createElement('label', null, '原紧急稿', createElement('textarea', {
+              value: entry.text, readOnly: true, rows: 2, style: { display: 'block', width: '100%', boxSizing: 'border-box' },
+            })),
+            createElement('div', { role: 'status' },
+              entry.submission.mode === 'queue' ? '普通排队 · ' : '',
+              urgentDeliveryLabel(entry.submission, byRequestId.get(entry.id), mailbox.reconciling)))),
+        ));
+    }
+
+    /** @param {{ receipts?: ReturnType<typeof observeReceipts>, letters?: ReturnType<typeof observeLetters>, management?: QueueManagement, urgent?: UrgentSession }} props */
+    function ReceiptDock({ receipts, letters, management, urgent }) {
       const source = receipts ?? unavailable;
       const receipt = useSyncExternalStore(source.subscribe, source.getSnapshot);
       const letterSource = letters ?? unavailable;
@@ -1983,12 +2391,15 @@ window.__ModuleLoader__.load({
           waitingSince === undefined ? null : createElement(WaitingDuration, { key: waitingSince, since: waitingSince }),
         )),
       receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
-      mailbox !== null && management !== undefined ? createElement(LetterList, { ...mailbox, selected, closeLetter, detailId, management }) : null);
+      mailbox !== null && management !== undefined ? createElement(LetterList, { ...mailbox, selected, closeLetter, detailId, management }) : null,
+      urgent === undefined || letters === undefined || mailbox === null ? null : createElement(UrgentDelivery, {
+        ...urgent, mailbox, letters, key: urgent.sessionId,
+      }));
     }
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
     function apply(ctx) {
-      /** @type {Map<import('./dsh-contract').SessionBinding, { receipts: ReturnType<typeof observeReceipts>, letters: ReturnType<typeof observeLetters>, management: QueueManagement, stop: () => void }>} */
+      /** @type {Map<import('./dsh-contract').SessionBinding, { receipts: ReturnType<typeof observeReceipts>, letters: ReturnType<typeof observeLetters>, management: QueueManagement, urgent: UrgentSession, stop: () => void }>} */
       const byBinding = new Map();
 
       /** @type {Map<string, ReturnType<typeof createLetterHistory>>} */
@@ -2031,7 +2442,7 @@ window.__ModuleLoader__.load({
               if (!oldest.done) inactiveLetterHistories.delete(oldest.value);
             }
           });
-          const observers = { receipts, letters, management, stop };
+          const observers = { receipts, letters, management, urgent: { sessionId, binding, connection: ctx.connection }, stop };
           byBinding.set(binding, observers);
           return observers;
         },

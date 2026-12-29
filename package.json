@@ -39,7 +39,8 @@
     "docs/acceptance-issue-9.md",
     "docs/acceptance-issue-11.md",
     "docs/acceptance-issue-12.md",
-    "docs/acceptance-issue-13.md"
+    "docs/acceptance-issue-13.md",
+    "docs/acceptance-issue-14.md"
   ],
   "scripts": {
     "typecheck": "tsc --project tsconfig.json"

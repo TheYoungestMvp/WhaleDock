@@ -27,6 +27,11 @@ const isDraft = text => typeof text === 'string' && /\S/u.test(text);
 function isQueueRequest(value) {
   if (!record(value) || typeof value.sessionId !== 'string' || !value.sessionId) return false;
   if (value.kind === 'capabilities') return true;
+  if (value.kind === 'urgent') {
+    return typeof value.requestId === 'string' && !!value.requestId && isDraft(value.text)
+      && (value.mode === 'urgent' || value.mode === 'queue') && offset(value.queueRevision)
+      && (value.turnStart === null || offset(value.turnStart)) && typeof value.timeZone === 'string';
+  }
   if (value.kind === 'merge') return typeof value.permit === 'string' && !!value.permit;
   if (value.kind === 'prepare-merge' || value.kind === 'merge-status') {
     if (value.kind === 'merge-status' && (typeof value.permit !== 'string' || !value.permit || !offset(value.afterSeq) || typeof value.spanVerified !== 'boolean')) return false;
@@ -174,6 +179,49 @@ async function reconcileMerge(ctx, agent, { sessionId, afterSeq, spanVerified, s
   return { kind: 'merge-not-applied' };
 }
 
+/**
+ * @param {HostContext} ctx
+ * @param {import('./dsh-contract').HostAgent} agent
+ * @param {Extract<QueueRequest, { kind: 'urgent' }>} request
+ * @param {AbortSignal} signal
+ * @returns {Promise<QueueResult>}
+ */
+async function submitUrgent(ctx, agent, { sessionId, requestId, text, mode, queueRevision, turnStart, timeZone }, signal) {
+  const { session } = agent;
+  for (let read = 0; read < 3; read++) {
+    const end = session.seq;
+    if (queueRevision >= end) return { kind: 'urgent-stale' };
+    const from = Math.min(session.inheritedEventCount, queueRevision + 1);
+    const events = await session.readEvents(from, end);
+    if (events.length !== end - from || events.some((event, i) => event.seq !== from + i)
+      || signal.aborted || ctx.agents.get(sessionId) !== agent) return { kind: 'unknown' };
+    if (session.seq !== end) continue;
+
+    const seen = events.some(({ type, seq, data }) => seq >= session.inheritedEventCount
+      && ((type === 'agent/inbox/spliced' && data.inserted?.some(({ source }) => source.kind === 'user' && source.rpcId === requestId))
+        || (type === 'user/message' && data.source?.kind === 'user' && data.source.rpcId === requestId)));
+    if (seen) return { kind: 'urgent-accepted' };
+
+    const changed = events.some(({ type, seq }) => seq > queueRevision
+      && type === 'agent/inbox/spliced');
+    const running = agent.status === 'running';
+    const latestTurn = events.findLast(({ type }) => type === 'turn/start' || type === 'turn/end');
+    const currentTurnStart = running && latestTurn?.type === 'turn/start' ? latestTurn.seq : null;
+    if (changed || running !== (turnStart !== null) || currentTurnStart !== turnStart || (mode === 'urgent' && running)) {
+      return { kind: 'urgent-stale' };
+    }
+
+    const clientTimeZone = new Intl.DateTimeFormat('en', { timeZone }).resolvedOptions().timeZone;
+    // rc.5's prompt RPC awaits admission. For this text-only action, use the same
+    // Agent followup entry point with no yield between the final check and enqueue.
+    agent.followup({ id: crypto.randomUUID(), role: 'user',
+      source: { kind: 'user', rpcId: requestId, clientTimeZone }, content: [{ type: 'text', text }] });
+    return { kind: 'urgent-accepted' };
+  }
+  // The host has not enqueued anything. Let the user explicitly confirm again.
+  return { kind: 'urgent-recheck' };
+}
+
 /** @param {HostContext} ctx @param {Map<string, MergePermit>} permits @param {QueueRequest} request @param {AbortSignal} signal @returns {Promise<QueueResult>} */
 async function manageQueue(ctx, permits, request, signal) {
   const { sessionId } = request;
@@ -211,6 +259,7 @@ async function manageQueue(ctx, permits, request, signal) {
   const { agent } = resolved;
   const { session, inbox } = agent;
   if (session.header.origin === 'subagent') return { kind: 'unavailable' };
+  if (request.kind === 'urgent') return submitUrgent(ctx, agent, request, signal);
   if (request.kind === 'prepare-merge') {
     if (signal.aborted || ctx.agents.get(sessionId) !== agent || agent.session.seq < 1) return { kind: 'unknown' };
     if (permits.size >= 128) {
