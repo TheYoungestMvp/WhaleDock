@@ -1,4 +1,4 @@
-// The read-only subset used from DSH v0.3.0-rc.5's browser plugin contract.
+// The DSH v0.3.0-rc.5 plugin interfaces used by Whale Express.
 export interface Observable<T> {
   getSnapshot(): T;
   subscribe(listener: () => void): () => void;
@@ -27,14 +27,11 @@ interface EffectScope {
   effect(start: () => () => void): () => void;
 }
 
-type AcceptedCommand = { readonly ok: true; readonly value: { readonly accepted: true } } | { readonly ok: false };
-
 export interface SessionBinding {
   readonly ctx: EffectScope;
   readonly session: Observable<SessionSnapshot> & {
     readonly sessionId: string;
-    cancel(): Promise<AcceptedCommand>;
-    prompt(content: { type: 'text'; text: string }[], mode: 'queue', signal: undefined, requestId: string): Promise<AcceptedCommand>;
+    cancel(): Promise<{ readonly ok: true; readonly value: { readonly accepted: true } } | { readonly ok: false }>;
     readonly projections: {
       faceOf(key: 'inbox'): Observable<Inbox | undefined>;
       seqOf(key: 'inbox'): number | undefined;
@@ -65,12 +62,85 @@ export type StreamRecord =
 
 export interface InboxMessage {
   readonly id: string;
-  readonly source: { readonly kind: string; readonly rpcId?: string };
+  readonly source: { readonly kind: string; readonly rpcId?: string; readonly clientTimeZone?: string };
   readonly content: readonly { readonly type: string; readonly text?: string }[];
 }
 
 export type InboxTarget = 'next-turn' | 'next-step';
 export type Inbox = Readonly<Record<InboxTarget, readonly InboxMessage[]>>;
+
+export interface QueueSelection {
+  readonly id: string;
+  readonly target: InboxTarget;
+  readonly index: number;
+  readonly afterSeq: number;
+  readonly parts?: readonly string[];
+  readonly above?: string;
+  readonly below?: string;
+}
+
+export type MergeSelection = QueueSelection & { readonly parts: readonly string[] };
+
+export interface MergeConflict {
+  readonly id: string;
+  readonly kind: 'missing' | 'target' | 'position' | 'content' | 'revision';
+}
+
+export type QueueAction = { readonly kind: 'edit'; readonly text: string }
+  | { readonly kind: 'remove' }
+  | { readonly kind: 'move'; readonly direction: 'above' | 'below' };
+
+export type QueueRequest = { readonly sessionId: string } & (
+  { readonly kind: 'capabilities' }
+  | { readonly kind: 'mutate'; readonly selection: QueueSelection; readonly action: QueueAction }
+  | { readonly kind: 'prepare-merge'; readonly selections: readonly MergeSelection[]; readonly text: string }
+  | { readonly kind: 'merge'; readonly permit: string }
+  | { readonly kind: 'urgent'; readonly requestId: string; readonly text: string; readonly mode: 'urgent' | 'queue'; readonly queueRevision: number; readonly turnStart: number | null; readonly timeZone: string }
+  | { readonly kind: 'merge-status'; readonly permit: string; readonly afterSeq: number; readonly spanVerified: boolean; readonly selections: readonly MergeSelection[]; readonly text: string }
+);
+
+export type QueueResult = { readonly kind: 'capabilities'; readonly edit: boolean; readonly reorder: boolean }
+  | { readonly kind: 'applied' | 'changed' | 'missing' | 'unknown' | 'unavailable' | 'invalid' }
+  | { readonly kind: 'merge-ready'; readonly permit: string; readonly afterSeq: number; readonly spanVerified: boolean }
+  | { readonly kind: 'merge-applied' | 'merge-not-applied' | 'urgent-accepted' | 'urgent-stale' | 'urgent-recheck' }
+  | { readonly kind: 'merge-conflict'; readonly conflicts: readonly MergeConflict[] }
+  | { readonly kind: 'merge-manual'; readonly reason: 'queues' | 'span' | 'unsupported' | 'snapshot' };
+
+type RpcResult = { readonly ok: true; readonly value: unknown } | { readonly ok: false };
+
+export interface HostAgent {
+  readonly status: string;
+  followup(message: InboxMessage & { readonly role: 'user' }): void;
+  readonly session: {
+    readonly header: { readonly origin?: string };
+    readonly seq: number;
+    readonly inheritedEventCount: number;
+    readEvents(from: number, to: number): Promise<readonly SessionEvent[]>;
+  };
+  readonly inbox: {
+    readonly nextTurn: readonly InboxMessage[];
+    readonly nextStep: readonly InboxMessage[];
+    splice?(target: InboxTarget, start: number, removeCount: number, inserted: InboxMessage[]): InboxMessage[];
+  };
+}
+
+export interface HostContext {
+  readonly agents: { get(sessionId: string): HostAgent | undefined };
+  readonly sessionController: {
+    resolveAgent(sessionId: string): Promise<{ agent: HostAgent } | { error: unknown }>;
+    updateQueue(request: {
+      sessionId: string;
+      itemId: string;
+      action: { kind: 'edit'; content: { type: 'text'; text: string }[] } | { kind: 'remove' };
+    }): Promise<{ accepted: true }>;
+  };
+  readonly connection: { readonly rpc: {
+    handle(channel: '/whale-express', handler: (
+      endpoint: string, payload: unknown, signal: AbortSignal, peer: { readonly principal: { readonly kind: string } },
+    ) => Promise<{ ok: true; value: QueueResult }>): () => Promise<void>;
+  } };
+  effect(start: () => () => Promise<void>): void;
+}
 
 export interface SessionEvent {
   readonly type: string;
@@ -137,6 +207,7 @@ export interface ClientContext extends EffectScope {
   readonly connection: {
     readonly state: Observable<'connected' | 'connecting' | 'disconnected' | undefined>;
     readonly generation: Observable<{ readonly id: number } | undefined>;
+    readonly rpc: { call(channel: '/whale-express', endpoint: 'queue', payload: QueueRequest, signal: AbortSignal): Promise<RpcResult> };
   };
   readonly remote: { readonly session: {
     projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<
@@ -165,11 +236,13 @@ export interface ClientContext extends EffectScope {
 
 interface ReactExports {
   createElement<Props>(type: string | ((props: Props) => unknown), props: Props | null, ...children: unknown[]): unknown;
+  useId(): string;
+  useMemo<T>(factory: () => T, dependencies: readonly unknown[]): T;
   useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
   useState<T>(initial: () => T): [T, (value: T) => void];
-  useMemo<T>(calculate: () => T, dependencies: readonly unknown[]): T;
-  useRef<T>(initial: T): { current: T };
   useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
+  useLayoutEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
+  useRef<T>(initial: T): { current: T };
 }
 
 declare global {
