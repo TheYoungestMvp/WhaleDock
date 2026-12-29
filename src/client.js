@@ -16,6 +16,8 @@ window.__ModuleLoader__.load({
     /** @typedef {{ turn: number, step: number, attempts: Attempt[], closed: boolean }} Step */
     /** @typedef {{ acceptedAt?: number, turn?: number, step?: number, attempts: AttemptTiming[], unavailable: boolean, closed: boolean }} Timing */
     /** @typedef {{ stage: 'submitting' | 'unconfirmed' } | { stage: 'accepted', evidence: Pick<PendingSubmission, 'requestId' | 'placement'>, waitingSince: number | undefined, timing?: Timing } | null} Receipt */
+    /** @typedef {{ requestId: string, turn: number, step: number, seq: number }} Delivery */
+    /** @typedef {{ receipt: Receipt, running: boolean, delivery?: Delivery }} ReceiptView */
 
     /** @param {unknown} value */
     const nonEmpty = value => typeof value === 'string' && /\S/u.test(value);
@@ -118,8 +120,17 @@ window.__ModuleLoader__.load({
       return timing;
     }
 
-    /** @param {ClientContext} ctx @param {import('./dsh-contract').SessionAddress} address @param {() => void} changed */
-    function followRequest(ctx, address, changed) {
+    /** @param {SessionEvent} event */
+    function writtenUserMessage(event) {
+      const { type, surfaceOp, data } = event;
+      if (type === 'user/message' && surfaceOp === 'append' && data.source?.kind === 'user') {
+        return { id: data.id, requestId: data.source.rpcId };
+      }
+    }
+
+    /** @param {ClientContext} ctx @param {import('./dsh-contract').SessionAddress} address
+     * @param {() => void} changed @param {() => boolean} hasPendingDeliveries */
+    function followRequest(ctx, address, changed, hasPendingDeliveries) {
       const submittedAt = performance.now();
       /** @type {Map<string, number>} */
       const acceptedTimes = new Map();
@@ -140,6 +151,7 @@ window.__ModuleLoader__.load({
       let unavailable = false;
       let closed = false;
       let disposed = false;
+      let unconfirmed = false;
       let replayFrom = Infinity;
 
       const selected = () => requestId === undefined ? undefined : admitted.get(requestId)?.step;
@@ -148,7 +160,7 @@ window.__ModuleLoader__.load({
       const findStep = (turn, step) => steps.get(`${turn}:${step}`);
 
       function finishIfDone() {
-        if (!closed && selected()?.closed) {
+        if (!closed && (unconfirmed || selected()?.closed) && !hasPendingDeliveries()) {
           closed = true;
           reader?.abort();
           disconnect();
@@ -178,6 +190,7 @@ window.__ModuleLoader__.load({
       /** @param {SessionEvent} event @param {boolean} replay @param {boolean} [canReadAdmission] */
       function durable(event, replay, canReadAdmission = true) {
         const { type, seq, time, data } = event;
+        const written = writtenUserMessage(event);
         if (type === 'agent/inbox/spliced' && canReadAdmission && Number.isSafeInteger(time)) {
           for (const message of data.inserted ?? []) {
             const { source } = message;
@@ -188,10 +201,10 @@ window.__ModuleLoader__.load({
           openStep = findStep(data.turn, data.step)
             ?? { turn: data.turn, step: data.step, attempts: [], closed: false };
           steps.set(`${data.turn}:${data.step}`, openStep);
-        } else if (type === 'user/message' && event.surfaceOp === 'append' && openStep !== undefined) {
-          const source = data.source;
-          if (source?.kind === 'user' && source.rpcId !== undefined && !admitted.has(source.rpcId)) {
-            admitted.set(source.rpcId, { step: openStep, seq });
+        } else if (written !== undefined && openStep !== undefined) {
+          const { requestId } = written;
+          if (requestId !== undefined && !admitted.has(requestId)) {
+            admitted.set(requestId, { step: openStep, seq });
           }
         } else if (type === 'step/end' || type === 'turn/end') {
           const step = type === 'step/end' ? findStep(data.turn, data.step) : openStep;
@@ -274,8 +287,8 @@ window.__ModuleLoader__.load({
             }
           }
         }
-        finishIfDone();
         changed();
+        finishIfDone();
       }
 
       async function connect() {
@@ -311,6 +324,15 @@ window.__ModuleLoader__.load({
           requestId = id;
           finishIfDone();
         },
+        ignoreSubmission() {
+          unconfirmed = true;
+          finishIfDone();
+        },
+        /** @param {string} id @returns {Delivery | undefined} */
+        deliveryFor(id) {
+          const match = admitted.get(id);
+          if (match !== undefined) return { requestId: id, turn: match.step.turn, step: match.step.step, seq: match.seq };
+        },
         /** @returns {Timing} */
         snapshot() {
           const match = requestId === undefined ? undefined : admitted.get(requestId);
@@ -340,35 +362,54 @@ window.__ModuleLoader__.load({
       const listeners = new Set();
       /** @type {Set<string>} */
       const observedIds = new Set();
+      /** @type {Set<string>} */
+      const pendingDeliveries = new Set();
       /** @type {readonly PendingSubmission[]} */
       let previousEchoes = [];
       let wasSending = false;
       /** @type {Receipt} */
       let receipt = null;
+      let running = false;
+      /** @type {ReceiptView} */
+      let view = { receipt, running };
       /** @type {ReturnType<typeof followRequest> | undefined} */
       let follower;
       let lastTiming = '';
 
-      /** @param {Receipt} next */
-      function publish(next) {
-        if (next === receipt) return;
+      /** @param {Receipt} next @param {Delivery} [delivery] */
+      function publish(next, delivery = view.delivery) {
+        if (next === receipt && running === view.running && delivery === view.delivery) return;
         receipt = next;
+        view = { receipt, running, delivery };
         for (const listener of listeners) listener();
       }
 
       function publishTiming() {
-        if (receipt?.stage !== 'accepted' || follower === undefined) return;
-        const timing = follower.snapshot();
-        const serialized = JSON.stringify(timing);
-        if (serialized === lastTiming) return;
-        lastTiming = serialized;
-        publish({ ...receipt, timing });
+        if (follower === undefined) return;
+        let delivery = view.delivery;
+        for (const id of pendingDeliveries) {
+          const match = follower.deliveryFor(id);
+          if (match === undefined) continue;
+          pendingDeliveries.delete(id);
+          if (delivery === undefined || match.seq > delivery.seq) delivery = match;
+        }
+        let next = receipt;
+        if (receipt?.stage === 'accepted') {
+          const timing = follower.snapshot();
+          const serialized = JSON.stringify(timing);
+          if (serialized !== lastTiming) {
+            lastTiming = serialized;
+            next = { ...receipt, timing };
+          }
+        }
+        publish(next, delivery);
       }
 
       function update() {
         const snapshot = session.getSnapshot();
         const sending = input.getSnapshot().phase === 'sending';
         const turnPending = snapshot.awaitingFirstTurn || snapshot.running;
+        running = turnPending;
         // DSH publishes the accepted echo and settles its single in-flight
         // composer send in the same update. Other echoes may already be in view.
         const echoes = snapshot.pendingSubmissions;
@@ -384,7 +425,8 @@ window.__ModuleLoader__.load({
         if (sending && !wasSending) {
           follower?.dispose();
           lastTiming = '';
-          follower = followRequest(ctx, snapshot.subagent?.address ?? { kind: 'session', sessionId }, publishTiming);
+          follower = followRequest(ctx, snapshot.subagent?.address ?? { kind: 'session', sessionId }, publishTiming,
+            () => pendingDeliveries.size > 0);
           next = { stage: 'submitting' };
         } else if (!sending && receipt?.stage === 'submitting') {
           const [accepted, other] = newlyAccepted;
@@ -395,11 +437,11 @@ window.__ModuleLoader__.load({
               evidence: { requestId: accepted.requestId, placement: accepted.placement },
               waitingSince: accepted.placement === 'transcript' && turnPending ? performance.now() : undefined,
             };
-          if (next.stage === 'accepted') follower?.track(next.evidence.requestId);
-          else {
-            follower?.dispose();
-            follower = undefined;
-          }
+          if (next.stage === 'accepted') {
+            const { requestId, placement } = next.evidence;
+            if (placement !== 'transcript') pendingDeliveries.add(requestId);
+            follower?.track(requestId);
+          } else follower?.ignoreSubmission();
         } else if (receipt?.stage === 'accepted' && receipt.waitingSince !== undefined && !turnPending) {
           next = { ...receipt, waitingSince: undefined };
         }
@@ -412,7 +454,7 @@ window.__ModuleLoader__.load({
       const unsubscribeSession = session.subscribe(update);
       update();
       return {
-        getSnapshot: () => receipt,
+        getSnapshot: () => view,
         /** @param {() => void} listener */
         subscribe(listener) {
           listeners.add(listener);
@@ -435,23 +477,33 @@ window.__ModuleLoader__.load({
     }
 
     /** @param {Receipt} receipt */
+    function deliveredStep(receipt) {
+      if (receipt?.stage !== 'accepted' || receipt.evidence.placement === 'transcript') return undefined;
+      const { turn, step } = receipt.timing ?? {};
+      if (turn !== undefined && step !== undefined) return `已送达第 ${turn} 轮第 ${step} 步`;
+    }
+
+    /** @param {Receipt} receipt */
     function labelFor(receipt) {
       if (receipt?.stage === 'submitting') return '正在提交';
       if (receipt?.stage === 'unconfirmed') return 'DSH 受理未确认，请查看会话记录';
       if (receipt?.stage === 'accepted') {
         const attempts = receipt.timing?.attempts ?? [];
         const current = attempts.at(-1);
+        const delivered = deliveredStep(receipt);
+        const status = delivered === undefined ? 'DSH 已接收' : `DSH 已接收 · ${delivered}`;
         const attemptLabel = attempts.length > 1 ? ` · 第 ${attempts.length} 次调用` : '';
         if (current?.failure !== undefined) {
           const { title } = failureGuidance[current.failure];
           const uncertainty = current.failure === 'timeout' || current.failure === 'unknown' ? ' · 原因未确认' : '';
-          return `DSH 已接收${attemptLabel} · ${title}${uncertainty} · 最后确认：${lastPhase(current)}`;
+          return `${status}${attemptLabel} · ${title}${uncertainty} · 最后确认：${lastPhase(current)}`;
         }
-        if (current?.outcome === 'stopped') return `DSH 已接收${attemptLabel} · 模型调用已停止 · 最后确认：${lastPhase(current)}`;
-        if (current?.bodyAt !== undefined) return `DSH 已接收${attemptLabel} · 模型服务已响应 · 正文已开始`;
-        if (current?.responseAt !== undefined) return `DSH 已接收${attemptLabel} · 模型服务已响应`;
-        if (current?.outcome === 'running') return `DSH 已接收${attemptLabel} · 正在请求模型`;
-        if (current !== undefined || receipt.timing?.unavailable) return `DSH 已接收${attemptLabel} · 模型回音未确认`;
+        if (current?.outcome === 'stopped') return `${status}${attemptLabel} · 模型调用已停止 · 最后确认：${lastPhase(current)}`;
+        if (current?.bodyAt !== undefined) return `${status}${attemptLabel} · 模型服务已响应 · 正文已开始`;
+        if (current?.responseAt !== undefined) return `${status}${attemptLabel} · 模型服务已响应`;
+        if (current?.outcome === 'running') return `${status}${attemptLabel} · 正在请求模型`;
+        if (current !== undefined || receipt.timing?.unavailable) return `${status}${attemptLabel} · 模型回音未确认`;
+        if (delivered !== undefined) return status;
         if (receipt.evidence.placement === 'queued') return 'DSH 已接收 · 下一轮';
         if (receipt.evidence.placement === 'steering') return 'DSH 已接收 · 本轮下一步';
         if (receipt.waitingSince !== undefined) return 'DSH 已接收 · 等待模型回应';
@@ -506,10 +558,234 @@ window.__ModuleLoader__.load({
           : createElement('p', null, timing?.closed ? '该步未取得模型调用记录。' : '等待可关联的模型调用记录。'));
     }
 
+    const decorationPoints = { none: 0, shell: 2, star: 4 };
+    /** @typedef {keyof typeof decorationPoints} Decoration */
+    /** @typedef {{ id: string, time: number, followUp: boolean }} GrowthDelivery */
+    /** @typedef {{ points: number, deliveries: number, shells: number, firstFollowUp: boolean, equipped: Decoration }} SavedGrowth */
+    /** @typedef {{ deliveries: number, shellPicked: boolean }} GrowthDay */
+    /** @typedef {SavedGrowth & { shellAvailable: boolean }} GrowthProgress */
+    /** @typedef {{ status: 'loading' | 'ready' | 'error', progress: GrowthProgress }} GrowthSnapshot */
+    /** @typedef {{ kind: 'shell' } | { kind: 'equip', decoration: Decoration }} GrowthChange */
+
+    /** @type {SavedGrowth} */
+    const emptyGrowth = { points: 0, deliveries: 0, shells: 0, firstFollowUp: false, equipped: 'none' };
+
+    /** @template T @param {IDBRequest<T>} request @returns {Promise<T>} */
+    function readGrowthRequest(request) {
+      return new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    }
+
+    /** @param {number} time */
+    const growthDay = time => new Date(time).toLocaleDateString('sv-SE');
+
+    /** @param {IDBTransaction} tx @param {string} today @param {readonly GrowthDelivery[]} deliveries
+     * @param {GrowthChange} [change] */
+    async function updateGrowth(tx, today, deliveries, change) {
+      const progress = tx.objectStore('progress');
+      const ledger = tx.objectStore('deliveries');
+      const [saved, savedDay] = await Promise.all([
+        /** @type {Promise<SavedGrowth | undefined>} */ (readGrowthRequest(progress.get('whale'))),
+        /** @type {Promise<GrowthDay | undefined>} */ (readGrowthRequest(progress.get(today))),
+      ]);
+      const state = { ...(saved ?? emptyGrowth) };
+      const todayState = savedDay ?? { deliveries: 0, shellPicked: false };
+      const days = new Map([[today, todayState]]);
+      let changed = false;
+
+      for (const { id, time, followUp } of deliveries) {
+        if (await readGrowthRequest(ledger.getKey(id)) !== undefined) continue;
+        // The reward and its unique host identity commit together across windows.
+        ledger.add(true, id);
+        changed = true;
+        const date = growthDay(time);
+        let day = days.get(date);
+        if (day === undefined) {
+          day = /** @type {GrowthDay | undefined} */ (await readGrowthRequest(progress.get(date)))
+            ?? { deliveries: 0, shellPicked: false };
+          days.set(date, day);
+        }
+        if (day.deliveries < 2) {
+          day.deliveries += 1;
+          state.points += 1;
+          progress.put(day, date);
+        }
+        if (state.deliveries === 0) state.points += 1;
+        state.deliveries += 1;
+        if (followUp && !state.firstFollowUp) {
+          state.firstFollowUp = true;
+          state.points += 1;
+        }
+      }
+
+      if (change?.kind === 'shell' && !todayState.shellPicked) {
+        todayState.shellPicked = true;
+        progress.put(todayState, today);
+        state.shells += 1;
+        state.points += 1;
+        changed = true;
+      } else if (change?.kind === 'equip' && state.equipped !== change.decoration
+        && state.points >= decorationPoints[change.decoration]) {
+        state.equipped = change.decoration;
+        changed = true;
+      }
+
+      if (changed) progress.put(state, 'whale');
+      return { progress: { ...state, shellAvailable: !todayState.shellPicked }, changed };
+    }
+
+    function createGrowthStore() {
+      const databaseName = 'whale-express-growth';
+      const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(databaseName);
+      /** @type {Set<() => void>} */
+      const listeners = new Set();
+      /** @type {Map<string, GrowthDelivery>} */
+      const unsavedDeliveries = new Map();
+      /** @type {GrowthSnapshot} */
+      let snapshot = { status: 'loading', progress: { ...emptyGrowth, shellAvailable: false } };
+      let pending = Promise.resolve();
+      let disposed = false;
+      let dayTimer = 0;
+
+      /** @param {GrowthSnapshot} next */
+      function publish(next) {
+        if (disposed) return;
+        snapshot = next;
+        for (const listener of listeners) listener();
+      }
+
+      /** @param {GrowthChange} [change] */
+      function schedule(change) {
+        pending = pending.then(async () => {
+          if (disposed) return;
+          /** @type {IDBDatabase | undefined} */
+          let db;
+          try {
+            const request = indexedDB.open(databaseName, 1);
+            request.onupgradeneeded = () => {
+              request.result.createObjectStore('progress');
+              request.result.createObjectStore('deliveries');
+            };
+            db = await readGrowthRequest(request);
+            if (disposed) return;
+
+            const deliveries = [...unsavedDeliveries.values()];
+            const writable = change !== undefined || deliveries.length > 0;
+            const tx = db.transaction(['progress', 'deliveries'], writable ? 'readwrite' : 'readonly');
+            const complete = new Promise((resolve, reject) => {
+              tx.oncomplete = () => resolve(undefined);
+              tx.onabort = () => reject(tx.error);
+            });
+            const update = updateGrowth(tx, growthDay(Date.now()), deliveries, change).catch(error => {
+              try { tx.abort(); } catch { /* IndexedDB already aborted the transaction. */ }
+              throw error;
+            });
+            const [{ progress, changed }] = await Promise.all([update, complete]);
+            // Retain verified writes until commit so focus or the next operation can retry them.
+            for (const { id } of deliveries) unsavedDeliveries.delete(id);
+            publish({ status: 'ready', progress });
+            if (changed && !disposed) channel?.postMessage(null);
+          } catch {
+            publish({ status: 'error', progress: snapshot.progress });
+          } finally {
+            db?.close();
+          }
+        });
+        return pending;
+      }
+
+      function refresh() {
+        const now = new Date();
+        const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+        window.clearTimeout(dayTimer);
+        dayTimer = window.setTimeout(refresh, tomorrow.getTime() - now.getTime());
+        void schedule();
+      }
+
+      if (channel !== undefined) channel.onmessage = refresh;
+      window.addEventListener('focus', refresh);
+      refresh();
+      return {
+        getSnapshot: () => snapshot,
+        /** @param {() => void} listener */
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+        /** @param {readonly GrowthDelivery[]} deliveries */
+        recordDeliveries(deliveries) {
+          if (deliveries.length === 0) return;
+          for (const delivery of deliveries) {
+            if (!unsavedDeliveries.has(delivery.id)) unsavedDeliveries.set(delivery.id, delivery);
+          }
+          void schedule();
+        },
+        pickShell: () => schedule({ kind: 'shell' }),
+        /** @param {Decoration} decoration */
+        equip: decoration => schedule({ kind: 'equip', decoration }),
+        dispose() {
+          disposed = true;
+          window.clearTimeout(dayTimer);
+          window.removeEventListener('focus', refresh);
+          channel?.close();
+          listeners.clear();
+          unsavedDeliveries.clear();
+        },
+      };
+    }
+
+    /** @param {import('./dsh-contract').SessionBinding['eventSource']} events
+     * @param {ReturnType<typeof createGrowthStore>} growth */
+    function observeGrowth(events, growth) {
+      /** @type {number | undefined} */
+      let openStep;
+
+      /** @param {ReturnType<typeof events.getSnapshot>['entries']} entries */
+      function recordWrites(entries) {
+        /** @type {GrowthDelivery[]} */
+        const writes = [];
+        for (const { type: entryType, event } of entries) {
+          if (entryType !== 'event') continue;
+          const { type, data, time } = event;
+          if (type === 'session/end-seed' && data.inherited === true) {
+            // A fork copies the parent's journal through this boundary.
+            writes.length = 0;
+            openStep = undefined;
+          } else if (type === 'step/start') {
+            openStep = data.turn === undefined ? undefined : data.step;
+          } else if (type === 'step/end' || type === 'turn/start' || type === 'turn/end') {
+            openStep = undefined;
+          } else if (openStep !== undefined && Number.isSafeInteger(time)) {
+            const written = writtenUserMessage(event);
+            if (written?.requestId) writes.push({ id: `request:${written.requestId}`, time, followUp: openStep > 1 });
+            else if (written?.id) writes.push({ id: `message:${written.id}`, time, followUp: openStep > 1 });
+          }
+        }
+        growth.recordDeliveries(writes);
+      }
+
+      function rebuild() {
+        openStep = undefined;
+        recordWrites(events.getSnapshot().entries);
+      }
+
+      const unsubscribe = events.subscribe(() => {
+        const { change } = events.getSnapshot();
+        if (change.kind === 'replace' || change.kind === 'prepend') rebuild();
+        else if (change.kind === 'append') recordWrites(change.entries);
+      });
+      rebuild();
+      return unsubscribe;
+    }
+
     const unavailable = {
       subscribe: () => () => {},
-      getSnapshot: () => null,
+      getSnapshot: () => unavailableView,
     };
+    const unavailableView = { receipt: null, running: false };
+    const unavailableMailbox = { subscribe: () => () => {}, getSnapshot: () => null };
 
     /** @typedef {import('./dsh-contract').InboxTarget} InboxTarget */
     /** @typedef {import('./dsh-contract').InboxMessage} InboxMessage */
@@ -1165,7 +1441,36 @@ window.__ModuleLoader__.load({
         background: color-mix(in srgb, currentColor 7%, transparent);
       }
       .whale-express-close-letter { float: inline-end; margin-inline-start: 0.4rem; }
-      .whale-express-art {
+      .whale-express-growth-button,
+      .whale-express-wardrobe button {
+        border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+        border-radius: 0.4rem;
+        padding: 0.15rem 0.45rem;
+        background: color-mix(in srgb, currentColor 7%, transparent);
+        color: inherit;
+        cursor: pointer;
+      }
+      .whale-express-growth-button { margin-inline-end: 0.4rem; }
+      .whale-express-wardrobe {
+        position: fixed;
+        inset: 8dvh 0 auto;
+        margin: 0 auto;
+        padding: 1rem;
+        width: min(22rem, calc(100% - 2rem));
+        max-height: 68dvh;
+        overflow: auto;
+        border: 1px solid light-dark(#7ba9a2, #547fab);
+        border-radius: 0.75rem;
+        color: light-dark(#203d46, #d7f8ff);
+        background: light-dark(#f1f8f2, #142749);
+      }
+      .whale-express-wardrobe header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+      .whale-express-wardrobe p { margin: 0.55rem 0; }
+      .whale-express-wardrobe ul { list-style: none; margin: 0.35rem 0; padding: 0; }
+      .whale-express-wardrobe li { display: flex; align-items: center; gap: 0.5rem; margin-block: 0.35rem; }
+      .whale-express-wardrobe button[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
+      .whale-express-wardrobe button:disabled { opacity: 0.65; cursor: default; }
+      .whale-express-ocean {
         --whale-back-light: light-dark(#80adbf, #79b6f0);
         --whale-back: light-dark(#467ea3, #385eb5);
         --whale-shadow: light-dark(#325e83, #192c68);
@@ -1178,11 +1483,80 @@ window.__ModuleLoader__.load({
         --whale-coral: light-dark(#c8868e, #b695f9);
         --whale-bubble: light-dark(#3d807e, #8bf2f8);
         --whale-grain: light-dark(#4d53655c, transparent);
+        --whale-shell: light-dark(#f5b78f, #ffd4c2);
+        --whale-star: light-dark(#f9c65d, #ffdd77);
+        --whale-decoration-edge: light-dark(#7b4b42, #9674bf);
+        position: relative;
+        display: grid;
+        align-items: center;
+        flex: 0 0 auto;
+        min-height: 3rem;
+        aspect-ratio: 120 / 58;
+      }
+      .whale-express-art {
         display: block;
-        width: 100%;
+        width: calc(100% - 1.25rem);
         height: auto;
+        margin-left: 1.25rem;
         pointer-events: none;
       }
+      .whale-express-ocean button {
+        position: absolute;
+        min-width: 24px;
+        min-height: 24px;
+        padding: 0;
+        border: 0;
+        border-radius: 0.4rem;
+        background: transparent;
+        cursor: pointer;
+      }
+      .whale-express-ocean button:focus-visible {
+        outline: 2px solid var(--whale-bubble);
+        outline-offset: -2px;
+      }
+      .whale-express-ocean [aria-disabled="true"] { cursor: default; }
+      .whale-express-pet { inset: 3% 0 8% 1.5rem; }
+      .whale-express-pop {
+        display: grid;
+        place-items: center;
+        inset: 0 auto auto 0;
+        width: 1.5rem;
+        height: 50%;
+      }
+      [data-whale-mode="idle"] .whale-express-pop:not(:focus) { visibility: hidden; }
+      .whale-express-shell {
+        display: grid;
+        place-items: center;
+        inset: auto auto 0 0;
+        width: 1.5rem;
+        color: var(--whale-decoration-edge);
+      }
+      .whale-express-shell[aria-disabled="true"] { opacity: 0.42; }
+      .whale-express-shell svg { width: 1.1rem; height: 1.1rem; }
+      .whale-express-art [data-whale-wearable] { display: none; }
+      .whale-express-art[data-whale-decoration="shell"] [data-whale-wearable="shell"],
+      .whale-express-art[data-whale-decoration="star"] [data-whale-wearable="star"] { display: inline; }
+      .whale-express-bubble {
+        display: block;
+        width: 0.9rem;
+        aspect-ratio: 1;
+        border: 1.5px solid var(--whale-bubble);
+        border-radius: 50%;
+        background: radial-gradient(circle at 32% 27%, #fff 0 8%, transparent 12%),
+          color-mix(in srgb, var(--whale-bubble) 20%, transparent);
+        box-shadow: 0 0 5px color-mix(in srgb, var(--whale-bubble) 48%, transparent);
+      }
+      .whale-express-feedback {
+        position: absolute;
+        inset: auto 0.2rem 0.12rem auto;
+        border-radius: 0.4rem;
+        background: light-dark(#f3faf3, #17284c);
+        color: light-dark(#214f58, #c8f3ff);
+        font-size: 0.68rem;
+        line-height: 1.25;
+        pointer-events: none;
+      }
+      .whale-express-feedback:not(:empty) { padding: 0.12rem 0.24rem; }
       .whale-express-art .bubble {
         filter: drop-shadow(0 0 2px light-dark(transparent, #84eeff));
       }
@@ -1211,6 +1585,22 @@ window.__ModuleLoader__.load({
       }
       [data-whale-submit-motion="accepted"] .courier {
         animation: whale-express-accept 1150ms ease-in-out both;
+      }
+      .whale-express-ocean[data-whale-reaction="deliver"] .courier {
+        animation: whale-express-deliver var(--whale-action-duration) ease-in-out both;
+      }
+      .whale-express-ocean[data-whale-reaction="notice"] .courier { animation: none; }
+      .whale-express-ocean[data-whale-reaction="idle"] .courier {
+        animation: whale-express-wave var(--whale-action-duration) ease-in-out both;
+      }
+      .whale-express-ocean[data-whale-reaction="waiting"] .courier {
+        animation: whale-express-nod var(--whale-action-duration) ease-in-out both;
+      }
+      .whale-express-ocean[data-whale-reaction="delivering"] .fin {
+        animation: whale-express-guard var(--whale-action-duration) ease-in-out both;
+      }
+      .whale-express-ocean[data-whale-reaction="bubble"] .whale-express-bubble {
+        animation: whale-express-pop var(--whale-action-duration) ease-out both;
       }
       [data-whale-bottle-motion="deliver"] { color: light-dark(#815024, #ffe4a2); }
       [data-whale-bottle-motion="deliver"] .whale-express-bottle {
@@ -1314,11 +1704,34 @@ window.__ModuleLoader__.load({
         65% { transform: translate(5px, 2px) rotate(8deg); }
         100% { transform: translate(0, 0); }
       }
+      @keyframes whale-express-deliver {
+        0%, 100% { transform: translateX(0); }
+        55% { transform: translate(10px, -3px) rotate(-5deg); }
+      }
+      @keyframes whale-express-wave {
+        0%, 100% { transform: translateY(0); }
+        40% { transform: translateY(-5px) rotate(-9deg); }
+        70% { transform: translateY(-2px) rotate(5deg); }
+      }
+      @keyframes whale-express-nod {
+        0%, 100% { transform: rotate(0); }
+        45% { transform: translateY(3px) rotate(10deg); }
+      }
+      @keyframes whale-express-guard {
+        0%, 100% { transform: rotate(0); }
+        40%, 70% { transform: rotate(-36deg); }
+      }
+      @keyframes whale-express-pop {
+        0%, 100% { transform: scale(1); opacity: 1; }
+        35%, 75% { transform: scale(1.55); opacity: 0; }
+      }
       @media (prefers-reduced-motion: reduce) {
         .whale-express-bottle,
-        .whale-express-art .courier,
-        .whale-express-art .tail,
-        .whale-express-art .fin { animation: none; }
+        .whale-express-ocean .whale-express-art .courier,
+        .whale-express-ocean .whale-express-art .tail,
+        .whale-express-ocean .whale-express-art .fin,
+        .whale-express-ocean .whale-express-pop .whale-express-bubble { animation: none; }
+        .whale-express-ocean[data-whale-reaction="bubble"] .whale-express-pop .whale-express-bubble { opacity: 0.25; }
       }
     `;
 
@@ -1373,6 +1786,14 @@ window.__ModuleLoader__.load({
         <path d="M56 17 Q55 11 60 7 Q68 4 74 10 L75 14 Q77 14 80 15
              Q79 18 73 17 L58 19Z" fill="var(--whale-cap)"/>
         <circle cx="70" cy="12" r="1.9" fill="#ffc658" stroke="none"/>
+        <g data-whale-wearable="shell" stroke="var(--whale-decoration-edge)" stroke-width=".7"
+          transform="translate(60 10) rotate(-12) scale(.70)">
+          <path d="M0 5C-3 5-8 1-7-2Q-6-4-4-3Q-3-6 0-4Q3-6 4-3Q6-4 7-2C8 1 3 5 0 5Z"
+            fill="var(--whale-shell)"/>
+          <path d="M0 4L-4-1M0 4V-3M0 4L4-1" fill="none"/>
+        </g>
+        <path data-whale-wearable="star" fill="var(--whale-star)" stroke="var(--whale-decoration-edge)"
+          d="M63 2l1.9 3.8 4.2.6-3.1 3 .8 4.2-3.8-2-3.8 2 .8-4.2-3.1-3 4.2-.6Z"/>
         <ellipse cx="78.5" cy="24" rx="2.3" ry="2.6" fill="#142440" stroke="none"/>
         <circle cx="79.1" cy="23.3" r=".8" fill="#fff8e6" stroke="none"/>
         <ellipse cx="76" cy="29" rx="3.6" ry="1.7" fill="#f1a6a6" stroke="none"/>
@@ -1389,12 +1810,14 @@ window.__ModuleLoader__.load({
       `;
     }
 
-    function Courier() {
+    /** @param {{ decoration: Decoration }} props */
+    function Courier({ decoration }) {
       const id = useId();
       // Preserve the SVG descendants and their animation timelines on receipt updates.
       const [art] = useState(() => ({ __html: drawCourier(id) }));
       return createElement('svg', {
         className: 'whale-express-art',
+        'data-whale-decoration': decoration,
         viewBox: '0 0 120 58',
         width: 120,
         height: 58,
@@ -1404,9 +1827,10 @@ window.__ModuleLoader__.load({
       });
     }
 
-    /** @param {{ letters: Letter[], action?: CourierAction, receipt: Receipt, selectedId?: string, detailId: string, selectLetter: (id: string) => void }} props */
-    function CourierScene({ letters, action, receipt, selectedId, detailId, selectLetter }) {
+    /** @param {{ letters: Letter[], action?: CourierAction, view: ReceiptView, decoration: Decoration, canPickShell: boolean, onPickShell: () => void, selectedId?: string, detailId: string, selectLetter: (id: string) => void }} props */
+    function CourierScene({ letters, action, view, decoration, canPickShell, onPickShell, selectedId, detailId, selectLetter }) {
       const ocean = useRef(/** @type {HTMLDivElement | null} */ (null));
+      const { receipt } = view;
       const submission = receipt?.stage === 'accepted' ? receipt.evidence
         : receipt?.stage === 'submitting' ? receipt : undefined;
       const previousSubmission = useRef(/** @type {typeof submission} */ (undefined));
@@ -1442,7 +1866,7 @@ window.__ModuleLoader__.load({
       return createElement('div', {
         ref: ocean, 'data-whale-ocean': true, 'data-whale-action': action?.kind, 'data-whale-action-step': action?.step,
         'data-whale-action-beat': action === undefined ? undefined : action.beat % 2,
-      }, createElement(Courier, {}),
+      }, createElement(Ocean, { ...view, courierAction: action?.kind, decoration, canPickShell, onPickShell }),
         bottles.length === 0 ? null : createElement('div', { className: 'whale-express-bottles' },
           ...bottles.map(({ id, status, target, text }, index) => createElement('button', {
             key: id, type: 'button', 'data-whale-bottle': id, 'data-whale-status': status, 'data-whale-target': target,
@@ -1451,6 +1875,139 @@ window.__ModuleLoader__.load({
             'aria-expanded': selectedId === id, 'aria-controls': selectedId === id ? detailId : undefined,
             onClick: () => selectLetter(id),
           }, createElement('span', { className: 'whale-express-bottle', 'aria-hidden': 'true' })))));
+    }
+
+    const reactions = {
+      idle: '你好！', waiting: '陪你等', delivering: '护好信封', bubble: '啵！',
+    };
+    /** @typedef {keyof typeof reactions} Reaction */
+    /** @typedef {{ kind: 'submit' | 'notice' | 'accept' | 'deliver', priority: true } | { kind: Reaction, priority: false }} OceanAction */
+
+    /** @param {ReceiptView & { courierAction?: CourierAction['kind'], decoration: Decoration, canPickShell: boolean, onPickShell: () => void }} props */
+    function Ocean({ receipt, running, delivery, courierAction, decoration, canPickShell, onPickShell }) {
+      const requestId = receipt?.stage === 'accepted' ? receipt.evidence.requestId : undefined;
+      const delivered = deliveredStep(receipt) !== undefined;
+      const deliverySeq = delivery?.seq;
+      const timing = receipt?.stage === 'accepted' ? receipt.timing : undefined;
+      const outcome = timing?.attempts.at(-1)?.outcome;
+      const submitting = receipt?.stage === 'submitting';
+      const notice = receipt?.stage === 'unconfirmed' ? 'unconfirmed'
+        : outcome === 'failed' || outcome === 'stopped' ? `${outcome}:${timing?.attempts.length}`
+          : timing?.unavailable ? 'unavailable' : undefined;
+      const carryingLetter = running && receipt?.stage === 'accepted' && receipt.evidence.placement !== 'transcript'
+        && !delivered && !timing?.unavailable;
+      const mode = carryingLetter ? 'delivering' : running ? 'waiting' : 'idle';
+      const whaleButton = useRef(/** @type {HTMLButtonElement | null} */ (null));
+      const bubbleButton = useRef(/** @type {HTMLButtonElement | null} */ (null));
+
+      const [activity, setActivity] = useState(() => ({
+        mode, requestId, deliverySeq, submitting, notice, courierAction,
+        action: /** @type {OceanAction | undefined} */ (undefined),
+      }));
+      let action = activity.action;
+      // Cancel local play on a delivery or error in the same render as the receipt.
+      if (mode !== activity.mode || requestId !== activity.requestId || deliverySeq !== activity.deliverySeq
+        || submitting !== activity.submitting || notice !== activity.notice || courierAction !== activity.courierAction) {
+        if (courierAction !== undefined) action = undefined;
+        else if (notice !== undefined && notice !== activity.notice) action = { kind: 'notice', priority: true };
+        else if (deliverySeq !== undefined && deliverySeq !== activity.deliverySeq) action = { kind: 'deliver', priority: true };
+        else if (submitting && !activity.submitting) action = { kind: 'submit', priority: true };
+        else if (requestId !== undefined && requestId !== activity.requestId) action = { kind: 'accept', priority: true };
+        else if (!action?.priority) action = undefined;
+        setActivity({ mode, requestId, deliverySeq, submitting, notice, courierAction, action });
+      }
+
+      const duration = action?.kind === 'accept' ? 1150 : action?.kind === 'submit' ? 500 : 700;
+      useEffect(() => {
+        if (action === undefined) return;
+        const timer = setTimeout(() => setActivity(current => current.action === action
+          ? { ...current, action: undefined } : current), duration);
+        return () => clearTimeout(timer);
+      }, [action, duration]);
+
+      useLayoutEffect(() => {
+        if (mode === 'idle' && document.activeElement === bubbleButton.current) whaleButton.current?.focus();
+      }, [mode]);
+
+      const paused = submitting || courierAction !== undefined || action?.priority === true;
+      /** @param {Reaction} kind */
+      function play(kind) {
+        if (paused || action?.kind === kind) return;
+        setActivity(current => ({ ...current, action: { kind, priority: false } }));
+      }
+
+      return createElement('div', {
+        className: 'whale-express-ocean', 'data-whale-mode': mode, 'data-whale-reaction': action?.kind,
+        style: { '--whale-action-duration': `${duration}ms` },
+      }, createElement(Courier, { decoration }),
+      createElement('button', {
+        ref: whaleButton, type: 'button', className: 'whale-express-pet', 'aria-label': '摸摸小鲸',
+        'aria-disabled': paused, onClick: () => play(mode),
+      }), createElement('button', {
+        ref: bubbleButton, type: 'button', className: 'whale-express-pop', 'aria-label': '戳气泡',
+        tabIndex: mode === 'idle' ? -1 : 0, 'aria-disabled': paused || mode === 'idle',
+        onClick: () => { if (mode !== 'idle') play('bubble'); },
+      }, createElement('span', { className: 'whale-express-bubble', 'aria-hidden': true })),
+      createElement('button', {
+        type: 'button', className: 'whale-express-shell', 'aria-label': '拾取贝壳',
+        'aria-disabled': !canPickShell,
+        onMouseDown: (/** @type {MouseEvent} */ event) => { if (event.button === 0) event.preventDefault(); },
+        onClick: () => { if (canPickShell) onPickShell(); },
+      }, createElement('svg', { viewBox: '-9 -7 18 15', 'aria-hidden': 'true' },
+        createElement('path', {
+          d: 'M0 6C-4 6-9 1-8-3Q-7-5-5-4Q-3-7 0-5Q3-7 5-4Q7-5 8-3C9 1 4 6 0 6Z',
+          fill: 'var(--whale-shell)', stroke: 'currentColor',
+        }),
+        createElement('path', { d: 'M0 5L-5-2M0 5V-4M0 5L5-2', fill: 'none', stroke: 'currentColor' }))),
+      createElement('span', { className: 'whale-express-feedback', 'aria-live': 'polite' },
+        action?.priority === false ? reactions[action.kind] : null));
+    }
+
+    const decorationNames = { none: '不佩戴', shell: '贝壳徽章', star: '海星发夹' };
+
+    /** @param {{ snapshot: GrowthSnapshot, growth: ReturnType<typeof createGrowthStore> }} props */
+    function Wardrobe({ snapshot: { status, progress }, growth }) {
+      const panelId = useId();
+      const ready = status === 'ready';
+      const { points, deliveries, shells, firstFollowUp, equipped, shellAvailable } = progress;
+
+      /** @param {Decoration} decoration */
+      function option(decoration) {
+        const unlockAt = decorationPoints[decoration];
+        const unlocked = points >= unlockAt;
+        const selected = decoration === equipped;
+        return createElement('li', { key: decoration },
+          createElement('button', {
+            type: 'button', disabled: !ready || !unlocked, 'aria-pressed': selected,
+            onClick: () => { void growth.equip(decoration); },
+          }, decorationNames[decoration]),
+          selected ? '当前使用' : unlocked ? '已解锁' : `${unlockAt} 成长值解锁`);
+      }
+
+      return createElement('div', { 'data-whale-growth': status },
+        createElement('button', {
+          type: 'button', className: 'whale-express-growth-button', 'aria-haspopup': 'dialog',
+          popoverTarget: panelId,
+        }, '成长与换装'),
+        createElement('span', { role: 'status', 'aria-atomic': 'true', 'data-whale-points': ready ? points : undefined },
+          ready ? `成长值 ${points}` : null),
+        createElement('section', {
+          id: panelId, popover: 'auto', className: 'whale-express-wardrobe', role: 'dialog', 'aria-label': '成长与换装',
+        },
+          createElement('header', null, createElement('strong', null, '成长与换装'),
+            createElement('button', { type: 'button', popoverTarget: panelId, popoverTargetAction: 'hide' }, '关闭成长与换装')),
+          ready ? createElement('div', null,
+            createElement('p', null, `成长值 ${points} · `,
+              createElement('span', { 'data-whale-deliveries': deliveries }, `已送达 ${deliveries} 封`), ' · ',
+              createElement('span', { 'data-whale-shells': shells }, `已拾取 ${shells} 枚贝壳`)),
+            createElement('p', null, shellAvailable ? '今天可以拾取 1 枚贝壳。' : '今天的贝壳已拾取。'),
+            createElement('strong', null, '成就'),
+            createElement('ul', null,
+              createElement('li', null, `第一封信 · ${deliveries > 0 ? '已达成' : '等待首次送达'}`),
+              createElement('li', null, `本轮续信 · ${firstFollowUp ? '已达成' : '等待送达同轮的后续步骤'}`)),
+            createElement('strong', null, '装饰'),
+            createElement('ul', null, option('none'), option('shell'), option('star')))
+            : createElement('p', { role: 'status' }, status === 'loading' ? '正在读取成长存档…' : '暂时无法保存成长，请检查站点存储权限。')));
     }
 
     /** @param {{ since: number }} props */
@@ -1464,11 +2021,13 @@ window.__ModuleLoader__.load({
       return createElement('time', { className: 'whale-express-time', dateTime: `PT${seconds}S` }, `已等待 ${seconds} 秒`);
     }
 
-    /** @param {{ receipts?: ReturnType<typeof observeReceipts>, letters?: ReturnType<typeof observeLetters> }} props */
-    function ReceiptDock({ receipts, letters }) {
+    /** @param {{ receipts?: ReturnType<typeof observeReceipts>, letters?: ReturnType<typeof observeLetters>, growth: ReturnType<typeof createGrowthStore>, sceneId?: number }} props */
+    function ReceiptDock({ receipts, letters, growth, sceneId }) {
       const source = receipts ?? unavailable;
-      const receipt = useSyncExternalStore(source.subscribe, source.getSnapshot);
-      const letterSource = letters ?? unavailable;
+      const view = useSyncExternalStore(source.subscribe, source.getSnapshot);
+      const { receipt } = view;
+      const snapshot = useSyncExternalStore(growth.subscribe, growth.getSnapshot);
+      const letterSource = letters ?? unavailableMailbox;
       const mailbox = useSyncExternalStore(letterSource.subscribe, letterSource.getSnapshot);
       const detailId = useId();
       const [selection, setSelection] = useState(() => /** @type {{ source: typeof letterSource, id: string } | null} */ (null));
@@ -1486,12 +2045,15 @@ window.__ModuleLoader__.load({
         },
       }, createElement('div', { className: 'whale-express-receipt-row' },
         receipts === undefined ? null : createElement(CourierScene, {
-          letters: mailbox?.letters ?? [], action: mailbox?.action, receipt, selectedId: selected?.id, detailId,
+          key: sceneId, letters: mailbox?.letters ?? [], action: mailbox?.action, view,
+          decoration: snapshot.progress.equipped, canPickShell: snapshot.status === 'ready' && snapshot.progress.shellAvailable,
+          onPickShell: () => { void growth.pickShell(); }, selectedId: selected?.id, detailId,
           selectLetter: id => setSelection(id === selected?.id ? null : { source: letterSource, id }),
         }),
         createElement('div', null,
           createElement('div', { role: 'status', 'aria-atomic': 'true' }, label),
           waitingSince === undefined ? null : createElement(WaitingDuration, { key: waitingSince, since: waitingSince }),
+          receipts === undefined ? null : createElement(Wardrobe, { snapshot, growth }),
         )),
       receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
       showLetters ? createElement(LetterList, { ...mailbox, selected, closeLetter, detailId }) : null);
@@ -1499,10 +2061,12 @@ window.__ModuleLoader__.load({
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
     function apply(ctx) {
-      /** @type {Map<import('./dsh-contract').SessionBinding, { receipts: ReturnType<typeof observeReceipts>, letters: ReturnType<typeof observeLetters>, stop: () => void }>} */
+      /** @type {Map<import('./dsh-contract').SessionBinding, { receipts: ReturnType<typeof observeReceipts>, letters: ReturnType<typeof observeLetters>, stop: () => void, sceneId: number, growth: ReturnType<typeof createGrowthStore> }>} */
       const byBinding = new Map();
       /** @type {Map<string, ReturnType<typeof createLetterHistory>>} */
       const inactiveLetterHistories = new Map();
+      const growth = createGrowthStore();
+      let nextId = 0;
 
       ctx.effect(() => {
         const style = document.createElement('style');
@@ -1512,6 +2076,7 @@ window.__ModuleLoader__.load({
           style.remove();
           for (const observer of byBinding.values()) observer.stop();
           inactiveLetterHistories.clear();
+          growth.dispose();
         };
       });
 
@@ -1520,7 +2085,7 @@ window.__ModuleLoader__.load({
         id: 'whale-express',
         inject(sessionId) {
           const binding = ctx.sessions.binding(sessionId);
-          if (binding === undefined) return {};
+          if (binding === undefined) return { growth };
           const current = byBinding.get(binding);
           if (current !== undefined) return current;
 
@@ -1529,7 +2094,9 @@ window.__ModuleLoader__.load({
           const history = inactiveLetterHistories.get(sessionId) ?? createLetterHistory();
           inactiveLetterHistories.delete(sessionId);
           const letters = observeLetters(binding, ctx, sessionId, history);
+          const unsubscribeGrowth = observeGrowth(binding.eventSource, growth);
           const stop = binding.ctx.effect(() => () => {
+            unsubscribeGrowth();
             receipts.dispose();
             letters.dispose();
             byBinding.delete(binding);
@@ -1539,7 +2106,7 @@ window.__ModuleLoader__.load({
               if (!oldest.done) inactiveLetterHistories.delete(oldest.value);
             }
           });
-          const observers = { receipts, letters, stop };
+          const observers = { receipts, letters, stop, growth, sceneId: nextId++ };
           byBinding.set(binding, observers);
           return observers;
         },
