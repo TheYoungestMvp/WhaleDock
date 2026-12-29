@@ -23,16 +23,20 @@ window.__ModuleLoader__.load({
     /** @param {OutputTimes} times @param {import('./dsh-contract').ModelChunk} chunk @param {number} at @param {boolean} visible */
     function recordOutput(times, chunk, at, visible) {
       if (!Number.isSafeInteger(at)) return;
-      const block = chunk.type === 'block-end' ? chunk.block : undefined;
-      const body = (chunk.type === 'text-delta' && nonEmpty(chunk.text))
-        || (block?.type === 'text' && nonEmpty(block.text));
-      const output = body || (chunk.type === 'reasoning-delta' && nonEmpty(chunk.text))
-        || (chunk.type === 'tool-call-delta' && (nonEmpty(chunk.name)
-          || (nonEmpty(chunk.id) && nonEmpty(chunk.argumentsDelta))))
-        || (block?.type === 'reasoning' && nonEmpty(block.text))
-        || (block?.type === 'tool-call' && nonEmpty(block.name));
-      if (output) times.responseAt ??= at;
-      if (body && visible) times.bodyAt ??= at;
+      const kind = visibleChunk(chunk);
+      if (kind !== undefined || (chunk.type === 'tool-call-delta'
+        && nonEmpty(chunk.id) && nonEmpty(chunk.argumentsDelta))) times.responseAt ??= at;
+      if (kind === 'text' && visible) times.bodyAt ??= at;
+    }
+
+    /** @param {Exclude<import('./dsh-contract').StreamRecord, { type: 'chunk' }>} record */
+    function firstStreamContentTime(record) {
+      const pieces = record.type === 'tool-call-chunks' ? record.args : record.texts;
+      const first = pieces.findIndex(nonEmpty);
+      if (first < 0) return undefined;
+      let at = record.time0;
+      for (let index = 0; index < first; index++) at += record.dt[index];
+      return at;
     }
 
     /** @param {OutputTimes} times @param {readonly import('./dsh-contract').StreamRecord[]} stream @param {boolean} visible */
@@ -46,12 +50,8 @@ window.__ModuleLoader__.load({
         if (record.type === 'tool-call-chunks' && nonEmpty(record.name)) {
           times.responseAt ??= record.time0;
         }
-        const pieces = record.type === 'tool-call-chunks' ? record.args : record.texts;
-        const first = pieces.findIndex(nonEmpty);
-        if (first < 0) continue;
-        let at = record.time0;
-        for (let index = 0; index < first; index++) at += record.dt[index];
-        if (!Number.isSafeInteger(at)) continue;
+        const at = firstStreamContentTime(record);
+        if (at === undefined || !Number.isSafeInteger(at)) continue;
         times.responseAt ??= at;
         if (visible && record.type === 'text-chunks') times.bodyAt ??= at;
       }
@@ -100,14 +100,13 @@ window.__ModuleLoader__.load({
       readOutput(timing, stream ?? [], visible);
       if (visible && timing.bodyAt === undefined && Number.isSafeInteger(event.time)) {
         for (const block of message?.content ?? []) {
-          const body = block.type === 'text' && nonEmpty(block.text);
-          if (body || (block.type === 'reasoning' && nonEmpty(block.text))
-            || (block.type === 'tool-call' && nonEmpty(block.name))) {
+          const kind = visibleBlock(block);
+          if (kind !== undefined) {
             if (timing.responseAt === undefined) {
               timing.responseAt = event.time;
               timing.atSettlement = true;
             }
-            if (body) {
+            if (kind === 'text') {
               timing.bodyAt = event.time;
               timing.atSettlement = true;
               break;
@@ -531,7 +530,8 @@ window.__ModuleLoader__.load({
     /** @typedef {{ text: string, omittedBlocks: boolean, truncated: boolean }} InputFragment */
     /** @typedef {{ sent?: ReceiptMoment, delivered: ReceiptMoment, firstAction?: ReceiptAction, actionStatus: 'waiting' | 'none' | 'unknown', tools: ReceiptTool[], historyLimited: boolean }} ContextReceipt */
     /** @typedef {{ message: InboxMessage, target?: InboxTarget, admission?: EventPosition, steering?: boolean, steeringAt?: EventPosition, postmark?: Postmark, revision?: number, seq?: number, claim?: number, returned?: number, status: 'queued' | 'claimed' | 'canceled' | 'delivered' | 'unknown' }} InboxRecord */
-    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', lastStatus?: 'queued' | 'claimed' | 'accepted', returned?: number, admission?: EventPosition, observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, parts?: readonly string[], queue?: QueueEntry, fragment?: InputFragment, evidenceAvailable: boolean, context?: ContextReceipt }} Letter */
+    /** @typedef {{ id: string, requestId?: string, target?: InboxTarget, text: string, status: InboxRecord['status'] | 'accepted', lastStatus?: 'queued' | 'claimed' | 'accepted', returned?: number, admission?: EventPosition, observedAt?: number, waitMs?: number, postmark?: Postmark, responseConfirmed?: boolean, parts?: readonly string[], queue?: QueueEntry, fragment?: InputFragment, evidenceAvailable: boolean, deliveredSteering?: boolean }} Letter */
+    /** @typedef {ReturnType<typeof observeLetters>['observeContext']} ObserveContext */
     /** @typedef {'collect' | 'deliver' | 'return'} CourierMotion */
     /** @typedef {({ kind: 'deliver', step: string } | { kind: 'collect' | 'return', step?: undefined }) & { seq: number, ids: string[] }} MotionCue */
     /** @typedef {MotionCue & { beat: number, startedAt: number }} CourierAction */
@@ -631,11 +631,8 @@ window.__ModuleLoader__.load({
         } else if (record.type === 'tool-call-chunks') {
           if (nonEmpty(record.name)) return { seq, time: record.time0, kind: 'tool-preparing' };
         } else {
-          let at = record.time0;
-          for (let index = 0; index < record.texts.length; index++) {
-            if (index > 0) at += record.dt[index - 1];
-            if (nonEmpty(record.texts[index])) return { seq, time: at, kind: record.type === 'text-chunks' ? 'text' : 'reasoning' };
-          }
+          const at = firstStreamContentTime(record);
+          if (at !== undefined) return { seq, time: at, kind: record.type === 'text-chunks' ? 'text' : 'reasoning' };
         }
       }
       for (const block of data.message?.content ?? []) {
@@ -942,6 +939,9 @@ window.__ModuleLoader__.load({
       let mailbox = { letters: [], reconciling: true, partial: false, pendingOrder: [] };
       let fold = foldInbox(false, known);
       let context = foldContext(false);
+      /** @type {Map<string, { snapshot: ContextReceipt | undefined, listeners: Set<() => void> }>} */
+      const openedContexts = new Map();
+      let evidenceAvailable = false;
       let canFollow = false;
       let needsQueueBaseline = false;
       let historyGeneration = session.getSnapshot().openState === 'open' ? connection.generation.getSnapshot()?.id : undefined;
@@ -1029,6 +1029,12 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /** @param {string} id */
+      function readContext(id) {
+        const record = evidenceAvailable ? known.get(id) : undefined;
+        return record === undefined ? undefined : context.receipt(record);
+      }
+
       function publish() {
         const { pendingSubmissions, openState, running, subagent } = session.getSnapshot();
         const generation = connection.generation.getSnapshot()?.id;
@@ -1041,7 +1047,7 @@ window.__ModuleLoader__.load({
         }
         const current = openState === 'open' && connection.state.getSnapshot() === 'connected'
           && generation !== undefined && generation === historyGeneration;
-        const evidenceAvailable = current && canFollow;
+        evidenceAvailable = current && canFollow;
         const projectionSeq = session.projections.seqOf('inbox');
         // An inbox snapshot may arrive on its own stream before or after the matching journal records.
         const synchronized = current && projectionSeq !== undefined && projectionSeq >= fold.inboxSeq && projectionSeq <= fold.journalSeq;
@@ -1141,7 +1147,7 @@ window.__ModuleLoader__.load({
             evidenceAvailable,
             text: evidenceAvailable && (postmark === undefined || !record.steering) ? preview(message) : '',
             fragment: evidenceAvailable && postmark !== undefined ? context.written.get(postmark.seq) : undefined,
-            context: context.receipt(record),
+            deliveredSteering: postmark !== undefined && record.steering === true,
             responseConfirmed: confirmedResponses.has(id),
             observedAt: observed.get(id),
             waitMs: postmark !== undefined && admission !== undefined && admission.seq < postmark.seq
@@ -1164,9 +1170,16 @@ window.__ModuleLoader__.load({
           partial: eventSource.getSnapshot().hasMore, action,
           queueRevision: projection === undefined ? undefined : projectionSeq, pendingOrder: [...pending.keys()],
         };
-        if (JSON.stringify(updated) === JSON.stringify(mailbox)) return;
-        mailbox = updated;
-        notify();
+        const changed = JSON.stringify(updated) !== JSON.stringify(mailbox);
+        if (changed) mailbox = updated;
+        // Only mounted envelope contents subscribe to their receipt evidence.
+        for (const [id, opened] of openedContexts) {
+          const snapshot = readContext(id);
+          if (JSON.stringify(snapshot) === JSON.stringify(opened.snapshot)) continue;
+          opened.snapshot = snapshot;
+          for (const listener of opened.listeners) listener();
+        }
+        if (changed) notify();
       }
 
       function schedule() {
@@ -1241,6 +1254,22 @@ window.__ModuleLoader__.load({
       publish();
       return {
         getSnapshot: () => mailbox,
+        /** @param {string} id */
+        observeContext(id) {
+          return {
+            getSnapshot: () => openedContexts.get(id)?.snapshot,
+            /** @param {() => void} listener */
+            subscribe(listener) {
+              const opened = openedContexts.get(id) ?? { snapshot: readContext(id), listeners: new Set() };
+              openedContexts.set(id, opened);
+              opened.listeners.add(listener);
+              return () => {
+                opened.listeners.delete(listener);
+                if (opened.listeners.size === 0) openedContexts.delete(id);
+              };
+            },
+          };
+        },
         readCurrent() {
           if (!disposed) publish();
           return mailbox;
@@ -1256,6 +1285,7 @@ window.__ModuleLoader__.load({
           clearMotion();
           for (const unsubscribe of subscriptions) unsubscribe();
           listeners.clear();
+          openedContexts.clear();
         },
       };
     }
@@ -1653,9 +1683,11 @@ window.__ModuleLoader__.load({
           createElement('div', null, `结果 ${evidenceLabel(tool.result)}`))))));
     }
 
-    /** @param {{ letter: Letter, batch: Letter[], context: ContextReceipt }} props */
-    function YellowEnvelope({ letter, batch, context }) {
-      const [open, setOpen] = useState(() => false);
+    /** @param {{ letter: Letter, batch: Letter[], observeContext: ObserveContext }} props */
+    function EnvelopeContents({ letter, batch, observeContext }) {
+      const source = useMemo(() => observeContext(letter.id), [observeContext, letter.id]);
+      const context = useSyncExternalStore(source.subscribe, source.getSnapshot);
+      if (context === undefined) return null;
       const { sent, delivered, firstAction, tools } = context;
       const panels = [
         { key: 'sent', title: '发出时', detail: momentLabel(sent), time: sent?.time },
@@ -1663,31 +1695,34 @@ window.__ModuleLoader__.load({
         { key: 'after', title: '该步随后', detail: firstAction === undefined
           ? receiptActionEmpty[context.actionStatus] : receiptAction[firstAction.kind], time: firstAction?.time },
       ];
-      const content = !open ? null : !letter.evidenceAvailable
-        ? createElement('p', null, '当前无法从 DSH 核对上下文证据。')
-        : createElement('div', { style: { marginBlock: '0.5rem' } },
-          createElement('dl', {
-            style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 10rem), 1fr))', gap: '0.35rem', margin: 0 },
-          }, ...panels.map(({ key, title, detail, time }) => createElement('div', {
-            key, 'data-whale-context-phase': key,
-            style: { minWidth: 0, padding: '0.45rem', borderRadius: '0.35rem', background: 'color-mix(in srgb, currentColor 7%, transparent)' },
-          }, createElement('dt', { style: { fontWeight: 600 } }, title),
-          createElement('dd', { style: { margin: 0 } }, detail,
-            time === undefined ? null : createElement('div', null, clock(time)))))),
-          tools.length === 0 ? null : createElement('ol', {
-            'aria-label': '相关工具', style: { paddingInlineStart: '1.2rem' },
-          }, ...tools.map(tool => {
-            const { start, result, location, effect } = tool;
-            const startSeq = start?.seq ?? tool.sourceSeq;
-            const earlier = startSeq !== undefined && startSeq < delivered.seq;
-            const returned = result === undefined ? '未确认' : `${clock(result.time)} · ${result.seq > delivered.seq ? '送达后返回' : '送达前已返回'} · ${receiptOutcome[result.outcome]}`;
-            return createElement('li', { key: tool.id, 'data-whale-context-tool': true },
-              createElement('div', null, earlier ? '送达前开始处理的工具调用' : '相关工具调用', ` · ${stepLabel(location)}`),
-              createElement('div', null, `开始 ${start === undefined ? '时刻未确认' : clock(start.time)}`),
-              createElement('div', null, `结果 ${returned}`),
-              createElement('div', null, `效果 ${effect === undefined ? '实际效果未确认' : receiptEffect[effect]}`));
-          })),
-          createElement(ReceiptEvidence, { letter, batch, context }));
+      return createElement('div', { style: { marginBlock: '0.5rem' } },
+        createElement('dl', {
+          style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 10rem), 1fr))', gap: '0.35rem', margin: 0 },
+        }, ...panels.map(({ key, title, detail, time }) => createElement('div', {
+          key, 'data-whale-context-phase': key,
+          style: { minWidth: 0, padding: '0.45rem', borderRadius: '0.35rem', background: 'color-mix(in srgb, currentColor 7%, transparent)' },
+        }, createElement('dt', { style: { fontWeight: 600 } }, title),
+        createElement('dd', { style: { margin: 0 } }, detail,
+          time === undefined ? null : createElement('div', null, clock(time)))))),
+        tools.length === 0 ? null : createElement('ol', {
+          'aria-label': '相关工具', style: { paddingInlineStart: '1.2rem' },
+        }, ...tools.map(tool => {
+          const { start, result, location, effect } = tool;
+          const startSeq = start?.seq ?? tool.sourceSeq;
+          const earlier = startSeq !== undefined && startSeq < delivered.seq;
+          const returned = result === undefined ? '未确认' : `${clock(result.time)} · ${result.seq > delivered.seq ? '送达后返回' : '送达前已返回'} · ${receiptOutcome[result.outcome]}`;
+          return createElement('li', { key: tool.id, 'data-whale-context-tool': true },
+            createElement('div', null, earlier ? '送达前开始处理的工具调用' : '相关工具调用', ` · ${stepLabel(location)}`),
+            createElement('div', null, `开始 ${start === undefined ? '时刻未确认' : clock(start.time)}`),
+            createElement('div', null, `结果 ${returned}`),
+            createElement('div', null, `效果 ${effect === undefined ? '实际效果未确认' : receiptEffect[effect]}`));
+        })),
+        createElement(ReceiptEvidence, { letter, batch, context }));
+    }
+
+    /** @param {{ letter: Letter, batch: Letter[], observeContext: ObserveContext }} props */
+    function YellowEnvelope({ letter, batch, observeContext }) {
+      const [open, setOpen] = useState(() => false);
       return createElement('details', {
         'data-whale-envelope': true, style: { marginBlock: '0.35rem' },
         onToggle: (/** @type {{ currentTarget: HTMLDetailsElement }} */ event) => setOpen(event.currentTarget.open),
@@ -1698,7 +1733,9 @@ window.__ModuleLoader__.load({
             background: '#f5cb5c', color: '#382b07', fontWeight: 600,
           },
         }, createElement('span', { 'aria-hidden': 'true' }, '✉ '), '黄信封')),
-      content);
+      !open ? null : letter.evidenceAvailable
+        ? createElement(EnvelopeContents, { letter, batch, observeContext })
+        : createElement('p', null, '当前无法从 DSH 核对上下文证据。'));
     }
 
     /** @param {Letter[]} letters */
@@ -1733,9 +1770,9 @@ window.__ModuleLoader__.load({
       }, label);
     }
 
-    /** @param {Letter} letter @param {number} now @param {{ expanded?: boolean, stamp?: boolean, actions?: unknown, batch?: Letter[] }} [options] */
-    function renderLetter(letter, now, { expanded = false, stamp = true, actions = null, batch = [letter] } = {}) {
-      const { id, target, text, status, lastStatus, returned, admission, postmark, responseConfirmed, observedAt, waitMs, requestId, context } = letter;
+    /** @param {Letter} letter @param {number} now @param {ObserveContext} observeContext @param {{ expanded?: boolean, stamp?: boolean, actions?: unknown, batch?: Letter[] }} [options] */
+    function renderLetter(letter, now, observeContext, { expanded = false, stamp = true, actions = null, batch = [letter] } = {}) {
+      const { id, target, text, status, lastStatus, returned, admission, postmark, responseConfirmed, observedAt, waitMs, requestId, deliveredSteering } = letter;
       const active = status === 'queued' || status === 'claimed';
       const wait = waitMs !== undefined ? `入队至写入 ${waitMs} ms`
         : active && observedAt !== undefined ? `距本页首次观察约 ${Math.floor(Math.max(0, now - observedAt) / 1000)} 秒` : '等待时间未知';
@@ -1747,7 +1784,7 @@ window.__ModuleLoader__.load({
         'data-whale-target': target, 'data-whale-status': status, 'data-whale-wait-ms': waitMs,
         'data-whale-returned': returned === undefined ? undefined : true,
         style: { paddingBlock: '0.25rem' },
-      }, context !== undefined ? createElement('div', null, '已送达插话') : text === '' ? null : createElement('div', {
+      }, deliveredSteering ? createElement('div', null, '已送达插话') : text === '' ? null : createElement('div', {
         title: text, style: expanded ? { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }
           : { textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' },
       }, text), createElement('div', null,
@@ -1760,7 +1797,7 @@ window.__ModuleLoader__.load({
           ? ` · 首次入队 ${new Date(admission.time).toLocaleTimeString()}` : null,
         lastStatus === undefined ? null : ` · 最后确认：${lastLetterStatus[lastStatus]}`),
       postmark === undefined ? null : createElement('div', null, responseConfirmed ? '该步模型服务已响应' : '该步模型回音待确认'),
-      context === undefined ? null : createElement(YellowEnvelope, { letter, batch, context }),
+      deliveredSteering ? createElement(YellowEnvelope, { letter, batch, observeContext }) : null,
       actions);
     }
 
@@ -1883,8 +1920,8 @@ window.__ModuleLoader__.load({
           queueButton(applied ? '完成核对' : '放弃整理草稿', management.closeMerge, busy || draft !== undefined || merge.outcome === 'unknown')));
     }
 
-    /** @param {Mailbox & { selected?: Letter, closeLetter: () => void, detailId: string, management: QueueManagement }} props */
-    function LetterList({ letters, reconciling, queueRevision, partial, selected, closeLetter, detailId, management }) {
+    /** @param {Mailbox & { selected?: Letter, closeLetter: () => void, detailId: string, management: QueueManagement, observeContext: ObserveContext }} props */
+    function LetterList({ letters, reconciling, queueRevision, partial, selected, closeLetter, detailId, management, observeContext }) {
       const [open, setOpen] = useState(() => false);
       const [now, setNow] = useState(() => performance.now());
       const queueControls = useSyncExternalStore(management.subscribe, management.getSnapshot);
@@ -1892,7 +1929,7 @@ window.__ModuleLoader__.load({
       useEffect(() => open ? management.activate() : undefined, [open, management]);
       const groups = groupLetters(letters);
       /** @param {Letter} letter @param {Letter[]} batch */
-      const renderRow = (letter, batch) => renderLetter(letter, now, { batch, stamp: open || letter.id !== selected?.id, actions: renderQueueActions(letter, management, controls) });
+      const renderRow = (letter, batch) => renderLetter(letter, now, observeContext, { batch, stamp: open || letter.id !== selected?.id, actions: renderQueueActions(letter, management, controls) });
       const ticking = selected?.status === 'queued' || selected?.status === 'claimed'
         || (open && letters.some(({ status }) => status === 'queued' || status === 'claimed'));
       useEffect(() => {
@@ -1913,7 +1950,7 @@ window.__ModuleLoader__.load({
         id: detailId, className: 'whale-express-open-letter', 'aria-label': '瓶中信件',
       }, createElement('button', {
         type: 'button', className: 'whale-express-close-letter', 'aria-label': '关闭瓶中信件', onClick: closeLetter,
-      }, '×'), renderLetter(selected, now, { expanded: true, stamp: !open, batch: groups.find(group => group.includes(selected)) })), createElement('details', {
+      }, '×'), renderLetter(selected, now, observeContext, { expanded: true, stamp: !open, batch: groups.find(group => group.includes(selected)) })), createElement('details', {
         'data-whale-letters': true, 'data-whale-reconciling': reconciling ? true : undefined, open,
       }, createElement('summary', {
         onClick(/** @type {{ preventDefault(): void }} */ event) {
@@ -2764,7 +2801,9 @@ window.__ModuleLoader__.load({
           waitingSince === undefined ? null : createElement(WaitingDuration, { key: waitingSince, since: waitingSince }),
         )),
       receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
-      mailbox !== null && management !== undefined ? createElement(LetterList, { ...mailbox, selected, closeLetter, detailId, management }) : null,
+      mailbox !== null && management !== undefined && letters !== undefined ? createElement(LetterList, {
+        ...mailbox, selected, closeLetter, detailId, management, observeContext: letters.observeContext,
+      }) : null,
       urgent === undefined || letters === undefined || mailbox === null ? null : createElement(UrgentDelivery, {
         ...urgent, mailbox, letters, key: urgent.sessionId,
       }));
