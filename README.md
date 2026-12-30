@@ -8,7 +8,7 @@
 
 实现以 DSH **0.3.0-rc.5** 的 Web 插件接口为目标。用 `dsh --version` 核对宿主版本，实机结果以验收记录为准。
 
-在源码目录运行以下 PowerShell 命令。也可以先用 `npm pack` 生成 `whale-express-1.0.0-rc.2.tgz`，然后解包并从解出的 `package` 目录运行。从源代码运行前执行 \`npm ci\`。解包后在 \`package\` 目录中执行 \`npm install --omit=dev\` 安装宿主存储依赖。插件使用 DSH 自带的 React。
+在源码目录运行以下 PowerShell 命令。也可以先用 `npm pack` 生成 `whale-express-1.0.0-rc.2.tgz`，然后解包并从解出的 `package` 目录运行。从源代码运行前执行 \`npm ci\`。解包后在 \`package\` 目录中执行 \`npm ci --omit=dev\` 安装宿主存储依赖。插件使用 DSH 自带的 React。
 
 ```powershell
 $whaleHost = (Resolve-Path -LiteralPath 'src/host.js').Path.Replace('\', '/')

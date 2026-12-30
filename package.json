@@ -29,6 +29,7 @@
     }
   },
   "files": [
+    "npm-shrinkwrap.json",
     "cordis.patch.yml",
     "src/client.js",
     "src/host.js",
