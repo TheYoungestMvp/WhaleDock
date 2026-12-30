@@ -111,6 +111,8 @@ type RpcResult = { readonly ok: true; readonly value: unknown } | { readonly ok:
 export interface HostAgent {
   readonly status: string;
   followup(message: InboxMessage & { readonly role: 'user' }): void;
+  cancel(cause: { kind: 'user' }, options: { keepInbox: true }): void;
+  runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>;
   readonly session: {
     readonly header: { readonly origin?: string };
     readonly seq: number;
@@ -126,6 +128,13 @@ export interface HostAgent {
 
 export interface HostContext {
   readonly agents: { get(sessionId: string): HostAgent | undefined };
+  readonly sessions?: { flush(session: HostAgent['session']): Promise<boolean> };
+  readonly storageDomain?: {
+    open(spec: typeof import('./urgent-staging').stagingDomain): Promise<{
+      table(name: 'operations'): import('./urgent-staging').StagingTable;
+      close(): Promise<void>;
+    }>;
+  };
   readonly sessionController: {
     resolveAgent(sessionId: string): Promise<{ agent: HostAgent } | { error: unknown }>;
     updateQueue(request: {
@@ -138,8 +147,12 @@ export interface HostContext {
     handle(channel: '/whale-express', handler: (
       endpoint: string, payload: unknown, signal: AbortSignal, peer: { readonly principal: { readonly kind: string } },
     ) => Promise<{ ok: true; value: QueueResult }>): () => Promise<void>;
+    handle(channel: '/whale-express-staging', handler: (
+      endpoint: string, payload: unknown, signal: AbortSignal, peer: { readonly principal: { readonly kind: string } },
+    ) => Promise<{ ok: true; value: import('./urgent-staging').StagingResult }>): () => Promise<void>;
   } };
   effect(start: () => () => Promise<void>): void;
+  inject(names: string[], callback: (context: HostContext) => void): void;
 }
 
 export interface SessionEvent {
@@ -207,7 +220,11 @@ export interface ClientContext extends EffectScope {
   readonly connection: {
     readonly state: Observable<'connected' | 'connecting' | 'disconnected' | undefined>;
     readonly generation: Observable<{ readonly id: number } | undefined>;
-    readonly rpc: { call(channel: '/whale-express', endpoint: 'queue', payload: QueueRequest, signal: AbortSignal): Promise<RpcResult> };
+    readonly rpc: {
+      call(channel: '/whale-express', endpoint: 'queue', payload: QueueRequest, signal: AbortSignal): Promise<RpcResult>;
+      call(channel: '/whale-express-staging', endpoint: 'staging', payload: import('./urgent-staging').StagingRequest,
+        signal: AbortSignal): Promise<{ readonly ok: true; readonly value: import('./urgent-staging').StagingResult } | { readonly ok: false }>;
+    };
   };
   readonly remote: { readonly session: {
     projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<

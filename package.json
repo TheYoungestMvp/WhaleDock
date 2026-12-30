@@ -29,6 +29,7 @@
     "cordis.patch.yml",
     "src/client.js",
     "src/host.js",
+    "src/urgent-staging.js",
     "docs/acceptance-issue-2.md",
     "docs/acceptance-issue-3.md",
     "docs/acceptance-issue-4.md",
@@ -44,6 +45,10 @@
   ],
   "scripts": {
     "typecheck": "tsc --project tsconfig.json"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.5",
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "typescript": "5.9.3"

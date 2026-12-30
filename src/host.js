@@ -1,3 +1,5 @@
+import { createUrgentStaging, stagingRequest } from './urgent-staging.js';
+
 /** @typedef {import('./dsh-contract').HostContext} HostContext */
 /** @typedef {import('./dsh-contract').QueueRequest} QueueRequest */
 /** @typedef {import('./dsh-contract').QueueResult} QueueResult */
@@ -184,9 +186,10 @@ async function reconcileMerge(ctx, agent, { sessionId, afterSeq, spanVerified, s
  * @param {import('./dsh-contract').HostAgent} agent
  * @param {Extract<QueueRequest, { kind: 'urgent' }>} request
  * @param {AbortSignal} signal
+ * @param {(sessionId: string, requestId: string) => boolean} blocksStagedSend
  * @returns {Promise<QueueResult>}
  */
-async function submitUrgent(ctx, agent, { sessionId, requestId, text, mode, queueRevision, turnStart, timeZone }, signal) {
+async function submitUrgent(ctx, agent, { sessionId, requestId, text, mode, queueRevision, turnStart, timeZone }, signal, blocksStagedSend) {
   const { session } = agent;
   for (let read = 0; read < 3; read++) {
     const end = session.seq;
@@ -201,6 +204,7 @@ async function submitUrgent(ctx, agent, { sessionId, requestId, text, mode, queu
       && ((type === 'agent/inbox/spliced' && data.inserted?.some(({ source }) => source.kind === 'user' && source.rpcId === requestId))
         || (type === 'user/message' && data.source?.kind === 'user' && data.source.rpcId === requestId)));
     if (seen) return { kind: 'urgent-accepted' };
+    if (blocksStagedSend(sessionId, requestId)) return { kind: 'unknown' };
 
     const changed = events.some(({ type, seq }) => seq > queueRevision
       && type === 'agent/inbox/spliced');
@@ -222,8 +226,9 @@ async function submitUrgent(ctx, agent, { sessionId, requestId, text, mode, queu
   return { kind: 'urgent-recheck' };
 }
 
-/** @param {HostContext} ctx @param {Map<string, MergePermit>} permits @param {QueueRequest} request @param {AbortSignal} signal @returns {Promise<QueueResult>} */
-async function manageQueue(ctx, permits, request, signal) {
+/** @param {HostContext} ctx @param {Map<string, MergePermit>} permits @param {QueueRequest} request @param {AbortSignal} signal
+ * @param {(sessionId: string, requestId: string) => boolean} blocksStagedSend @returns {Promise<QueueResult>} */
+async function manageQueue(ctx, permits, request, signal, blocksStagedSend) {
   const { sessionId } = request;
   const current = ctx.agents.get(sessionId);
   if (current?.session.header.origin === 'subagent') return { kind: 'unavailable' };
@@ -259,7 +264,7 @@ async function manageQueue(ctx, permits, request, signal) {
   const { agent } = resolved;
   const { session, inbox } = agent;
   if (session.header.origin === 'subagent') return { kind: 'unavailable' };
-  if (request.kind === 'urgent') return submitUrgent(ctx, agent, request, signal);
+  if (request.kind === 'urgent') return submitUrgent(ctx, agent, request, signal, blocksStagedSend);
   if (request.kind === 'prepare-merge') {
     if (signal.aborted || ctx.agents.get(sessionId) !== agent || agent.session.seq < 1) return { kind: 'unknown' };
     if (permits.size >= 128) {
@@ -309,6 +314,26 @@ async function manageQueue(ctx, permits, request, signal) {
 
 /** @param {HostContext} ctx */
 export function apply(ctx) {
+  /** @type {ReturnType<typeof createUrgentStaging> | undefined} */
+  let staging;
+  ctx.inject(['sessions', 'storageDomain'], scoped => {
+    const handling = createUrgentStaging(scoped);
+    staging = handling;
+    scoped.effect(() => async () => {
+      if (staging === handling) staging = undefined;
+      await handling.close();
+    });
+  });
+  ctx.effect(() => ctx.connection.rpc.handle('/whale-express-staging', async (endpoint, payload, signal, peer) => {
+    if (endpoint !== 'staging' || peer.principal.kind !== 'owner' || staging === undefined) return { ok: true, value: { kind: 'unavailable' } };
+    const request = stagingRequest.safeParse(payload);
+    try {
+      const value = request.success ? await staging.handle(request.data, signal) : /** @type {const} */ ({ kind: 'unavailable' });
+      return { ok: true, value };
+    } catch {
+      return { ok: true, value: { kind: 'status', reason: '宿主状态待核实。' } };
+    }
+  }));
   /** @type {Map<string, MergePermit>} */
   const permits = new Map();
   ctx.effect(() => ctx.connection.rpc.handle('/whale-express',
@@ -317,7 +342,8 @@ export function apply(ctx) {
       let value = { kind: 'unavailable' };
       if (endpoint === 'queue' && peer.principal.kind === 'owner') {
         try {
-          value = isQueueRequest(payload) ? await manageQueue(ctx, permits, payload, signal) : { kind: 'invalid' };
+          value = isQueueRequest(payload) ? await manageQueue(ctx, permits, payload, signal,
+            (sessionId, requestId) => staging?.blocksLegacySend(sessionId, requestId) ?? false) : { kind: 'invalid' };
         } catch {
           value = { kind: 'unknown' };
         }

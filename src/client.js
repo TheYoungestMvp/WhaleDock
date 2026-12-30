@@ -1961,7 +1961,9 @@ window.__ModuleLoader__.load({
     /** @typedef {{ turn: number, startSeq: number, deadline: number, received?: boolean, outcome?: string }} StopRequest */
     /** @typedef {{ mode: 'urgent' | 'queue', accepted?: boolean, canceled?: boolean, postmark?: StepLocation }} UrgentSubmission */
     /** @typedef {{ id: string, text: string, submission: UrgentSubmission }} PriorUrgentDraft */
-    /** @typedef {{ id: string, text: string, oldIds: string[], stop?: StopRequest, submission?: UrgentSubmission, previous?: PriorUrgentDraft[] }} UrgentDraft */
+    /** @typedef {{ id: string, text: string, oldIds: string[], stop?: StopRequest, submission?: UrgentSubmission, previous?: PriorUrgentDraft[], stagingStarted?: boolean }} UrgentDraft */
+    /** @typedef {import('./urgent-staging').StagingRequest} StagingRequest */
+    /** @typedef {import('./urgent-staging').StagingResult} StagingResult */
     /** @typedef {{ sessionId: string, binding: SessionBinding, connection: ClientContext['connection'] }} UrgentSession */
 
     const urgentStopTimeout = 10_000;
@@ -2099,6 +2101,18 @@ window.__ModuleLoader__.load({
       const [confirmNewDraft, setConfirmNewDraft] = useState(() => false);
       const [open, setOpen] = useState(() => draft !== undefined);
       const [now, setNow] = useState(() => Date.now());
+      const [stageResult, setStageResult] = useState(() => /** @type {StagingResult | undefined} */ (undefined));
+      const [stagingBusy, setStagingBusy] = useState(() => false);
+      const [stagingNote, setStagingNote] = useState(() => '');
+      const stagingBusyRef = useRef(false);
+      const stagingGeneration = useRef(0);
+      const connectionState = useBoundSnapshot(connection.state);
+      const connectionGeneration = useBoundSnapshot(connection.generation);
+      const staged = stageResult?.kind === 'status' ? stageResult.operation : undefined;
+      const stageLocked = draft?.stagingStarted === true || (staged !== undefined && !staged.complete);
+      const lastTurnEvent = events.entries.findLast(({ type, event }) => type === 'event'
+        && (event.type === 'turn/start' || event.type === 'turn/end' || event.type === 'user/message'))?.event.seq;
+      const stageEnabled = stageResult?.kind === 'status';
       const stop = draft?.stop;
       const newerTurn = stop?.outcome !== undefined && foreground !== undefined && foreground.startSeq > stop.startSeq;
       const timedOut = stop !== undefined && stop.outcome === undefined && now >= stop.deadline;
@@ -2140,9 +2154,55 @@ window.__ModuleLoader__.load({
         return stored;
       }
 
+      /** @param {StagingRequest} request */
+      async function callStaging(request) {
+        if (connection.state.getSnapshot() !== 'connected' || stagingBusyRef.current) return;
+        const version = ++stagingGeneration.current;
+        const mutation = request.kind !== 'status';
+        if (mutation) {
+          stagingBusyRef.current = true;
+          setStagingBusy(true);
+          setStagingNote('');
+        }
+        try {
+          const reply = await connection.rpc.call('/whale-express-staging', 'staging', request, AbortSignal.timeout(9000));
+          if (!mounted.current || version !== stagingGeneration.current) return;
+          if (!reply.ok) {
+            if (mutation) setStagingNote('宿主操作结果待核实。重连后按原标识对账。');
+            return;
+          }
+          const result = reply.value;
+          setStageResult(result);
+          if (result.kind === 'status' && result.reason !== undefined) setStagingNote(result.reason);
+          const current = draftRef.current;
+          if (request.kind === 'stage' && current?.id === request.operationId
+            && (result.kind === 'unavailable' || (result.operation === undefined && result.reason !== undefined))) {
+            save({ ...current, stagingStarted: false });
+            setReviewed(null);
+            setNeedsReview(true);
+          }
+        } catch {
+          if (mounted.current && mutation) setStagingNote('宿主操作结果待核实。重连后按原标识对账。');
+        } finally {
+          if (mutation) {
+            stagingBusyRef.current = false;
+            if (mounted.current) setStagingBusy(false);
+          }
+        }
+      }
+
+      useEffect(() => {
+        if (!open || connectionState !== 'connected' || snapshot.subagent || snapshot.removed || stagingBusy) return;
+        void callStaging({ kind: 'status', sessionId });
+        if (staged?.stop !== 'waiting' && staged?.phase !== 'preparing') return;
+        const timer = setInterval(() => void callStaging({ kind: 'status', sessionId }), 1000);
+        return () => clearInterval(timer);
+      }, [open, sessionId, connectionState, connectionGeneration, snapshot.subagent, snapshot.removed, stagingBusy,
+        staged?.stop, staged?.phase, mailbox.queueRevision, lastTurnEvent]);
+
       useEffect(() => {
         const current = draftRef.current;
-        if (current === undefined || current.submission !== undefined) return;
+        if (current === undefined || current.submission !== undefined || current.stagingStarted) return;
         const ids = [...new Set([...current.oldIds, ...currentIds])];
         if (ids.length > current.oldIds.length) save({ ...current, oldIds: ids });
       }, [currentIds]);
@@ -2186,7 +2246,7 @@ window.__ModuleLoader__.load({
         const current = draftRef.current;
         const currentSnapshot = binding.session.getSnapshot();
         const turn = activeTurn(binding.eventSource.getSnapshot().entries);
-        if (current === undefined || current.submission !== undefined || foreground === undefined
+        if (current === undefined || current.submission !== undefined || current.stagingStarted || stageLocked || foreground === undefined
           || !ready || letters.readCurrent().reconciling || connection.state.getSnapshot() !== 'connected' || !navigator.onLine
           || !currentSnapshot.running || turn?.startSeq !== foreground.startSeq
           || currentSnapshot.openState !== 'open' || currentSnapshot.removed || currentSnapshot.subagent
@@ -2213,13 +2273,13 @@ window.__ModuleLoader__.load({
       const reviewStamp = urgentReviewStamp(mailbox, reviewRows, snapshot.running, foreground, stop);
       const reviewCurrent = ready && reviewed === reviewStamp && rejectedReview !== reviewStamp;
       const mayConvert = newerTurn || (stop !== undefined && stop.outcome === undefined && (timedOut || stop.received === false));
-      const maySend = reviewCurrent && mailbox.queueRevision !== undefined && !storageUnavailable && nonEmpty(draft?.text)
+      const maySend = !stageLocked && reviewCurrent && mailbox.queueRevision !== undefined && !storageUnavailable && nonEmpty(draft?.text)
         && (asQueue ? mayConvert : !snapshot.running && (stop === undefined || stop.outcome !== undefined));
 
       async function submitUrgent() {
         const current = draftRef.current;
         const actual = binding.session.getSnapshot();
-        if (!maySend || current === undefined || current.submission !== undefined || !nonEmpty(current.text)
+        if (!maySend || current === undefined || current.submission !== undefined || current.stagingStarted || !nonEmpty(current.text)
           || connection.state.getSnapshot() !== 'connected' || !navigator.onLine || actual.openState !== 'open'
           || actual.subagent || actual.removed || binding.session.sessionId !== sessionId
           || (!asQueue && actual.running)) return;
@@ -2285,6 +2345,29 @@ window.__ModuleLoader__.load({
       }
 
       const reviewText = reviewed === null && !needsReview ? '查看旧消息队列' : '重新核对旧消息队列';
+      const stageAvailable = stageEnabled && !stageLocked && !stagingBusy && reviewCurrent && foreground !== undefined
+        && mailbox.pendingOrder.length > 0 && draft?.submission === undefined && nonEmpty(draft?.text);
+
+      function isolateOldLetters() {
+        const current = draftRef.current;
+        const actual = binding.session.getSnapshot();
+        const inbox = binding.session.projections.faceOf('inbox').getSnapshot();
+        const revision = binding.session.projections.seqOf('inbox');
+        const currentMailbox = letters.readCurrent();
+        const turn = activeTurn(binding.eventSource.getSnapshot().entries);
+        if (!stageAvailable || stagingBusyRef.current || current === undefined || current.stagingStarted || !actual.running
+          || actual.subagent || actual.removed || currentMailbox.reconciling || revision === undefined || inbox === undefined
+          || revision !== currentMailbox.queueRevision || turn === undefined || connection.state.getSnapshot() !== 'connected'
+          || urgentReviewStamp(currentMailbox, urgentReviewRows(currentMailbox, current, pendingLetterIds(currentMailbox)),
+            actual.running, turn, current.stop) !== reviewed) return;
+        if (!save({ ...current, stagingStarted: true }, true)) return;
+        void callStaging({ kind: 'stage', sessionId, operationId: current.id, draft: current.text,
+          queueRevision: revision, turnStart: turn.startSeq, pendingIds: {
+            'next-step': inbox['next-step'].map(item => item.id), 'next-turn': inbox['next-turn'].map(item => item.id),
+          } });
+      }
+
+      const stagedRowLabel = { held: '已暂存', queued: '仍排队', claimed: '已领取', written: '已写入', unknown: '待人工核实', restored: '已恢复到原队列' };
       return createElement('details', { 'data-whale-urgent': true, open },
         createElement('summary', {
           onClick(/** @type {{ preventDefault(): void }} */ event) {
@@ -2294,30 +2377,47 @@ window.__ModuleLoader__.load({
             save({ id: crypto.randomUUID(), text: '', oldIds: currentIds });
           },
         }, '紧急投递'),
+        staged === undefined ? null : createElement('div', { 'data-whale-staging': staged.phase },
+          createElement('div', { role: 'status', 'data-whale-staging-stop': staged.stop }, staged.stop === 'stopped'
+            ? 'DSH 已确认该轮前台任务停止。' : staged.stop === 'waiting' ? '等待前台实际停止。' : '前台停止待核实，请人工核对。'),
+          createElement('div', { role: 'status', 'data-whale-staging-urgent': staged.urgent },
+            { draft: '紧急稿已保留。', unknown: '紧急稿原提交待核实。', queued: '紧急信已排队。', written: '紧急信已写入。' }[staged.urgent]),
+          createElement('label', null, '暂存操作的紧急稿', createElement('textarea', { value: staged.draft, readOnly: true, rows: 2 })),
+          createElement('ul', null, ...staged.rows.map(item => createElement('li', { key: item.id, 'data-whale-staging-row': item.status },
+            item.text, ' · ', item.target === 'next-turn' ? '下一轮' : '本轮下一步', ' · ', stagedRowLabel[item.status],
+            item.canRestore ? createElement('button', { type: 'button', disabled: stagingBusy || connectionState !== 'connected',
+              onClick: () => void callStaging({ kind: 'restore', sessionId, operationId: staged.id, messageId: item.id }) }, '恢复此封旧信') : null))),
+          createElement('button', { type: 'button', disabled: !staged.canSend || stagingBusy || connectionState !== 'connected',
+            onClick: () => void callStaging({ kind: 'send', sessionId, operationId: staged.id }) }, '确认单独发送紧急信'),
+          staged.complete && draft?.stagingStarted ? createElement('button', { type: 'button', onClick: () => {
+            save({ id: crypto.randomUUID(), text: '', oldIds: currentIds });
+            setNeedsReview(true);
+            setReviewed(null);
+          } }, '新建紧急稿') : null),
         draft === undefined ? null : createElement('div', { style: { display: 'grid', gap: '0.4rem', paddingBlock: '0.35rem' } },
-          createElement('div', { role: 'status' }, '旧消息仍可能继续执行。停止前台任务不会暂存旧信。'),
-          createElement('div', { role: 'status', 'data-whale-urgent-foreground': true },
-            foregroundLabel(stop, snapshot.running, ready, timedOut)),
+          staged === undefined ? createElement('div', { role: 'status' }, '旧消息仍可能继续执行。停止前台任务不会暂存旧信。') : null,
+          staged === undefined ? createElement('div', { role: 'status', 'data-whale-urgent-foreground': true },
+            foregroundLabel(stop, snapshot.running, ready, timedOut)) : null,
           ready && newerTurn ? createElement('div', { role: 'status' }, '新一轮前台任务正在运行。') : null,
           stop !== undefined && stop.outcome === undefined && timedOut
             ? createElement('div', null, '可查看原生会话手动处理当前任务。') : null,
           createElement('label', null, '紧急稿', createElement('textarea', {
-            value: draft.text, rows: 3, readOnly: draft.submission !== undefined, style: { display: 'block', width: '100%', boxSizing: 'border-box', resize: 'vertical' },
+            value: draft.text, rows: 3, readOnly: stageLocked || draft.submission !== undefined, style: { display: 'block', width: '100%', boxSizing: 'border-box', resize: 'vertical' },
             onChange(/** @type {{ currentTarget: HTMLTextAreaElement }} */ event) {
               const current = draftRef.current;
               const text = event.currentTarget.value;
-              if (current !== undefined && current.submission === undefined && current.text !== text) {
+              if (current !== undefined && !stageLocked && current.submission === undefined && current.text !== text) {
                 // Browser tab duplication can copy the unsent draft. Different text needs a different submission identity.
                 save({ ...current, id: crypto.randomUUID(), text });
               }
             },
           })),
-          createElement('div', { role: 'status', 'data-whale-urgent-delivery': true },
+          staged === undefined ? createElement('div', { role: 'status', 'data-whale-urgent-delivery': true },
             draft.submission?.mode === 'queue' ? '普通排队 · ' : '',
-            urgentDeliveryLabel(draft.submission, submittedLetter, mailbox.reconciling)),
+            urgentDeliveryLabel(draft.submission, submittedLetter, mailbox.reconciling)) : null,
           storageUnavailable ? createElement('div', { role: 'status' }, '浏览器无法保存紧急稿，本页仍保留稿件。') : null,
           createElement('div', { style: { display: 'flex', gap: '0.4rem', flexWrap: 'wrap' } },
-          (stop === undefined || newerTurn) && draft.submission === undefined ? createElement('button', {
+          !stageLocked && (stop === undefined || newerTurn) && draft.submission === undefined ? createElement('button', {
             type: 'button', disabled: !ready || foreground === undefined,
             onClick: requestStop,
           }, newerTurn ? '请求停止当前前台任务' : '请求停止前台任务') : null,
@@ -2325,7 +2425,13 @@ window.__ModuleLoader__.load({
             type: 'button', disabled: !ready || reviewStamp === rejectedReview,
             onClick: () => { setReviewed(reviewStamp); setRejectedReview(null); setNeedsReview(false); },
           }, reviewText),
-          mayConvert && !asQueue && draft.submission === undefined ? createElement('button', {
+          stageEnabled && !stageLocked ? createElement('button', { type: 'button', disabled: !stageAvailable,
+            onClick: isolateOldLetters }, '暂存旧信并请求停止') : null,
+          stageLocked ? createElement('button', { type: 'button', disabled: stagingBusy || connectionState !== 'connected',
+            onClick: () => void callStaging({ kind: 'status', sessionId }) }, '重新核对暂存状态') : null,
+          stageLocked && staged === undefined ? createElement('div', { role: 'status' }, '暂存结果待核实。紧急稿已保留，可查看原队列。') : null,
+          stagingNote ? createElement('div', { role: 'status' }, stagingNote) : null,
+          !stageLocked && mayConvert && !asQueue && draft.submission === undefined ? createElement('button', {
             type: 'button', onClick: () => setAsQueue(true),
           }, '转为普通排队') : null),
           reviewed === null ? null : createElement('div', null,
@@ -2339,7 +2445,7 @@ window.__ModuleLoader__.load({
             ? createElement('div', { role: 'status' }, '会话状态有变化，请重新核对旧消息队列。') : null,
           asQueue && draft.submission === undefined && mayConvert
             ? createElement('div', { role: 'status' }, '原任务可能继续运行。确认后，新信将进入 DSH 普通队列。') : null,
-          reviewed !== null && draft.submission === undefined ? createElement('div', { style: { display: 'flex', gap: '0.4rem', flexWrap: 'wrap' } },
+          !stageLocked && reviewed !== null && draft.submission === undefined ? createElement('div', { style: { display: 'flex', gap: '0.4rem', flexWrap: 'wrap' } },
             createElement('button', { type: 'button', disabled: !maySend, onClick: submitUrgent },
               asQueue ? '确认转为普通排队' : '确认发送紧急信'),
             asQueue ? createElement('button', { type: 'button', onClick: () => setAsQueue(false) }, '继续等待') : null,
