@@ -147,6 +147,7 @@ export interface SessionEvent {
   readonly seq: number;
   readonly time: number;
   readonly surfaceOp?: string;
+  readonly sourceEventSeqs?: readonly number[];
   readonly data: {
     readonly id?: string;
     readonly turn?: number;
@@ -159,9 +160,17 @@ export interface SessionEvent {
     readonly removedCount?: number;
     readonly outcome?: 'canceled';
     readonly inherited?: boolean;
+    readonly callId?: string;
+    readonly name?: string;
+    readonly chunk?: ModelChunk;
+    readonly meta?: { readonly operation?: unknown; readonly path?: unknown; readonly diffs?: unknown };
     readonly inserted?: readonly InboxMessage[];
     readonly stream?: readonly StreamRecord[];
-    readonly message?: { readonly content?: readonly { readonly type: string; readonly text?: string; readonly name?: string }[] };
+    readonly message?: {
+      readonly content?: readonly { readonly type: string; readonly text?: string; readonly name?: string }[];
+      readonly toolCallId?: string;
+      readonly isError?: boolean;
+    };
     readonly interrupted?: boolean;
   };
 }
@@ -209,6 +218,7 @@ export interface ClientContext extends EffectScope {
     readonly generation: Observable<{ readonly id: number } | undefined>;
     readonly rpc: { call(channel: '/whale-express', endpoint: 'queue', payload: QueueRequest, signal: AbortSignal): Promise<RpcResult> };
   };
+  readonly uiSession: { whenAccess(sessionId: string, action: 'session/follow', callback: () => () => void): () => void };
   readonly remote: { readonly session: {
     projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<
       | { readonly ok: false }

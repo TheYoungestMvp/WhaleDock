@@ -1,0 +1,615 @@
+{
+  "stages": [
+    {
+      "tag": "day15-first-receipt",
+      "commit": "8b49620ac6f5e1550574af51fd76c0a72d6ed978",
+      "packageId": "whale-express@0.1.0",
+      "fileCount": 8,
+      "packageSha1": "034f624545a4fc85fc54e8dd56d95fe9d2ede657",
+      "mode": "probe",
+      "versions": {
+        "dsh": "0.3.0-rc.5",
+        "node": "v24.23.0",
+        "chrome": "Chrome/145.0.7632.160",
+        "playwright": "1.66.0-alpha-2026-12-10",
+        "operatingSystem": "10.0.26300"
+      },
+      "source": {
+        "hostSha256": "37cc4d1cd75dc40d5d901dba216439de583080964a205e14dd8420b4ad5e49d0",
+        "clientSha256": "5c2efcb546215482af8d0ac95bd7e1de9a4ed218d1e5522a54aaa2dae5dfd6e8"
+      },
+      "selectedRoute": {},
+      "modelRoute": {
+        "provider": "deepseek-official",
+        "model": "deepseek-v4.1-flash"
+      },
+      "endpoint": "existing configured DSH HTTPS endpoint",
+      "accepted": {
+        "browserReceiveTimeMs": 1798555614114,
+        "httpStatus": 200,
+        "accepted": true
+      },
+      "modelBodyConfirmed": true,
+      "sessionFingerprint": "84145a8cbc0f",
+      "events": [
+        {
+          "type": "agent/inbox/spliced",
+          "sequence": 3,
+          "eventTimeMs": 1798555613820,
+          "target": "next-turn",
+          "marker": "probe",
+          "inserted": [
+            {
+              "idFingerprint": "892de4bd85fc",
+              "submitFingerprint": "9ca9afce4c2e"
+            }
+          ]
+        },
+        {
+          "type": "turn/start",
+          "sequence": 4,
+          "eventTimeMs": 1798555613823,
+          "turn": 1
+        },
+        {
+          "type": "agent/inbox/spliced",
+          "sequence": 5,
+          "eventTimeMs": 1798555613829,
+          "turn": 1,
+          "target": "next-turn",
+          "inserted": []
+        },
+        {
+          "type": "step/start",
+          "sequence": 6,
+          "eventTimeMs": 1798555614257,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 8,
+          "eventTimeMs": 1798555614266,
+          "turn": 1,
+          "step": 1,
+          "marker": "probe",
+          "submitFingerprint": "9ca9afce4c2e"
+        },
+        {
+          "type": "user/message",
+          "sequence": 9,
+          "eventTimeMs": 1798555614270,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 10,
+          "eventTimeMs": 1798555614272,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 11,
+          "eventTimeMs": 1798555614273,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "assistant/message",
+          "sequence": 17,
+          "eventTimeMs": 1798555628116,
+          "turn": 1,
+          "step": 1,
+          "provider": "deepseek-official",
+          "model": "deepseek-v4.1-flash"
+        },
+        {
+          "type": "step/end",
+          "sequence": 18,
+          "eventTimeMs": 1798555628121,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "turn/end",
+          "sequence": 19,
+          "eventTimeMs": 1798555628124,
+          "turn": 1,
+          "endReason": "completed"
+        }
+      ]
+    },
+    {
+      "tag": "day15-delivery-postmark",
+      "commit": "76d3c674d771ca7ab2ab73c75e93d9d51b10bb94",
+      "packageId": "whale-express@0.1.0",
+      "fileCount": 14,
+      "packageSha1": "f9ed0b2300625c1a756a6a96dd928468f5851418",
+      "mode": "probe",
+      "versions": {
+        "dsh": "0.3.0-rc.5",
+        "node": "v24.23.0",
+        "chrome": "Chrome/145.0.7632.160",
+        "playwright": "1.66.0-alpha-2026-12-10",
+        "operatingSystem": "10.0.26300"
+      },
+      "source": {
+        "hostSha256": "37cc4d1cd75dc40d5d901dba216439de583080964a205e14dd8420b4ad5e49d0",
+        "clientSha256": "27391db4dd86c89675f8cab0f49c12467da85df971b53415f44abf41d40e8194"
+      },
+      "selectedRoute": {},
+      "modelRoute": {
+        "provider": "deepseek-official",
+        "model": "deepseek-v4.1-flash"
+      },
+      "endpoint": "existing configured DSH HTTPS endpoint",
+      "accepted": {
+        "browserReceiveTimeMs": 1798555671526,
+        "httpStatus": 200,
+        "accepted": true
+      },
+      "modelBodyConfirmed": true,
+      "sessionFingerprint": "1f837babc48b",
+      "events": [
+        {
+          "type": "agent/inbox/spliced",
+          "sequence": 3,
+          "eventTimeMs": 1798555670966,
+          "target": "next-turn",
+          "marker": "probe",
+          "inserted": [
+            {
+              "idFingerprint": "ce3dab5365e8",
+              "submitFingerprint": "e459e4c7766c"
+            }
+          ]
+        },
+        {
+          "type": "turn/start",
+          "sequence": 4,
+          "eventTimeMs": 1798555670969,
+          "turn": 1
+        },
+        {
+          "type": "agent/inbox/spliced",
+          "sequence": 5,
+          "eventTimeMs": 1798555670974,
+          "turn": 1,
+          "target": "next-turn",
+          "inserted": []
+        },
+        {
+          "type": "step/start",
+          "sequence": 6,
+          "eventTimeMs": 1798555671058,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 8,
+          "eventTimeMs": 1798555671070,
+          "turn": 1,
+          "step": 1,
+          "marker": "probe",
+          "submitFingerprint": "e459e4c7766c"
+        },
+        {
+          "type": "user/message",
+          "sequence": 9,
+          "eventTimeMs": 1798555671073,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 10,
+          "eventTimeMs": 1798555671075,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 11,
+          "eventTimeMs": 1798555671076,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "assistant/message",
+          "sequence": 16,
+          "eventTimeMs": 1798555678062,
+          "turn": 1,
+          "step": 1,
+          "provider": "deepseek-official",
+          "model": "deepseek-v4.1-flash"
+        },
+        {
+          "type": "step/end",
+          "sequence": 17,
+          "eventTimeMs": 1798555678065,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "turn/end",
+          "sequence": 18,
+          "eventTimeMs": 1798555678066,
+          "turn": 1,
+          "endReason": "completed"
+        }
+      ]
+    },
+    {
+      "tag": "day15-queue-merge",
+      "commit": "69f4c4f6ed28ed8347485981bcb735aa8678f5a4",
+      "packageId": "whale-express@0.1.0",
+      "fileCount": 16,
+      "packageSha1": "acef5592b536d2619ac241a6c0315e9406c2fb7c",
+      "mode": "probe",
+      "versions": {
+        "dsh": "0.3.0-rc.5",
+        "node": "v24.23.0",
+        "chrome": "Chrome/145.0.7632.160",
+        "playwright": "1.66.0-alpha-2026-12-10",
+        "operatingSystem": "10.0.26300"
+      },
+      "source": {
+        "hostSha256": "9fe8fc8ab2f1ccdc647ca9f5f55975763be8819f2f0c57fc02de0ce47bea7ca1",
+        "clientSha256": "58fa044aa8a63dba3d2f6756ddf68a7ce869c8f989c1f7b2b1f2cc8c998dadb2"
+      },
+      "selectedRoute": {},
+      "modelRoute": {
+        "provider": "deepseek-official",
+        "model": "deepseek-v4.1-flash"
+      },
+      "endpoint": "existing configured DSH HTTPS endpoint",
+      "accepted": {
+        "browserReceiveTimeMs": 1798555720706,
+        "httpStatus": 200,
+        "accepted": true
+      },
+      "modelBodyConfirmed": true,
+      "sessionFingerprint": "5e67befb2e20",
+      "events": [
+        {
+          "type": "agent/inbox/spliced",
+          "sequence": 3,
+          "eventTimeMs": 1798555720156,
+          "target": "next-turn",
+          "marker": "probe",
+          "inserted": [
+            {
+              "idFingerprint": "3863c09373ff",
+              "submitFingerprint": "d287efb71362"
+            }
+          ]
+        },
+        {
+          "type": "turn/start",
+          "sequence": 4,
+          "eventTimeMs": 1798555720160,
+          "turn": 1
+        },
+        {
+          "type": "agent/inbox/spliced",
+          "sequence": 5,
+          "eventTimeMs": 1798555720166,
+          "turn": 1,
+          "target": "next-turn",
+          "inserted": []
+        },
+        {
+          "type": "step/start",
+          "sequence": 6,
+          "eventTimeMs": 1798555720246,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 8,
+          "eventTimeMs": 1798555720254,
+          "turn": 1,
+          "step": 1,
+          "marker": "probe",
+          "submitFingerprint": "d287efb71362"
+        },
+        {
+          "type": "user/message",
+          "sequence": 9,
+          "eventTimeMs": 1798555720257,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 10,
+          "eventTimeMs": 1798555720259,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 11,
+          "eventTimeMs": 1798555720260,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "assistant/message",
+          "sequence": 16,
+          "eventTimeMs": 1798555726783,
+          "turn": 1,
+          "step": 1,
+          "provider": "deepseek-official",
+          "model": "deepseek-v4.1-flash"
+        },
+        {
+          "type": "step/end",
+          "sequence": 17,
+          "eventTimeMs": 1798555726786,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "turn/end",
+          "sequence": 18,
+          "eventTimeMs": 1798555726787,
+          "turn": 1,
+          "endReason": "completed"
+        }
+      ]
+    },
+    {
+      "tag": "day15-urgent-delivery",
+      "commit": "4689435268b3aa64edb8dbc734d0f389b48b76e3",
+      "packageId": "whale-express@0.1.0",
+      "fileCount": 17,
+      "packageSha1": "c064445784fa2065b7fbf04655668addcf868081",
+      "mode": "probe",
+      "versions": {
+        "dsh": "0.3.0-rc.5",
+        "node": "v24.23.0",
+        "chrome": "Chrome/145.0.7632.160",
+        "playwright": "1.66.0-alpha-2026-12-10",
+        "operatingSystem": "10.0.26300"
+      },
+      "source": {
+        "hostSha256": "db79e39975537b55cccf78434d888a7f6e0555710a374e5ea6b415ba634daf0e",
+        "clientSha256": "3ada6e219b8ebcc1d25342e791de677452d5a03f95c71037addde926c0b470e9"
+      },
+      "selectedRoute": {},
+      "modelRoute": {
+        "provider": "deepseek-official",
+        "model": "deepseek-v4.1-flash"
+      },
+      "endpoint": "existing configured DSH HTTPS endpoint",
+      "dockCount": 1,
+      "receiptCount": 1,
+      "nativeWrites": 1,
+      "accepted": {
+        "browserReceiveTimeMs": 1798556082959,
+        "httpStatus": 200,
+        "accepted": true
+      },
+      "modelBodyConfirmed": true,
+      "sessionFingerprint": "fab7a8e48291",
+      "events": [
+        {
+          "type": "agent/inbox/spliced",
+          "sequence": 3,
+          "eventTimeMs": 1798556082465,
+          "target": "next-turn",
+          "marker": "probe",
+          "inserted": [
+            {
+              "idFingerprint": "cbdeac59c5e9",
+              "submitFingerprint": "57ddf2d6b602"
+            }
+          ]
+        },
+        {
+          "type": "turn/start",
+          "sequence": 4,
+          "eventTimeMs": 1798556082471,
+          "turn": 1
+        },
+        {
+          "type": "agent/inbox/spliced",
+          "sequence": 5,
+          "eventTimeMs": 1798556082476,
+          "turn": 1,
+          "target": "next-turn",
+          "inserted": []
+        },
+        {
+          "type": "step/start",
+          "sequence": 6,
+          "eventTimeMs": 1798556082572,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 8,
+          "eventTimeMs": 1798556082584,
+          "turn": 1,
+          "step": 1,
+          "marker": "probe",
+          "submitFingerprint": "57ddf2d6b602"
+        },
+        {
+          "type": "user/message",
+          "sequence": 9,
+          "eventTimeMs": 1798556082588,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 10,
+          "eventTimeMs": 1798556082589,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 11,
+          "eventTimeMs": 1798556082591,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "assistant/message",
+          "sequence": 17,
+          "eventTimeMs": 1798556089675,
+          "turn": 1,
+          "step": 1,
+          "provider": "deepseek-official",
+          "model": "deepseek-v4.1-flash"
+        },
+        {
+          "type": "step/end",
+          "sequence": 18,
+          "eventTimeMs": 1798556089680,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "turn/end",
+          "sequence": 19,
+          "eventTimeMs": 1798556089683,
+          "turn": 1,
+          "endReason": "completed"
+        }
+      ]
+    },
+    {
+      "tag": "day15-yellow-envelope",
+      "commit": "143b64f76e18342dab56f9588814d770870a4b66",
+      "packageId": "whale-express@0.1.0",
+      "fileCount": 18,
+      "packageSha1": "19d0af7472393f3e08d9258338d7dead76a6a195",
+      "mode": "probe",
+      "versions": {
+        "dsh": "0.3.0-rc.5",
+        "node": "v24.23.0",
+        "chrome": "Chrome/145.0.7632.160",
+        "playwright": "1.66.0-alpha-2026-12-10",
+        "operatingSystem": "10.0.26300"
+      },
+      "source": {
+        "hostSha256": "db79e39975537b55cccf78434d888a7f6e0555710a374e5ea6b415ba634daf0e",
+        "clientSha256": "d61c164d64e28eba0c05a5de32202eb660201111f7135c792c394e1f837ea6de"
+      },
+      "selectedRoute": {},
+      "modelRoute": {
+        "provider": "deepseek-official",
+        "model": "deepseek-v4.1-flash"
+      },
+      "endpoint": "existing configured DSH HTTPS endpoint",
+      "dockCount": 1,
+      "receiptCount": 1,
+      "nativeWrites": 1,
+      "accepted": {
+        "browserReceiveTimeMs": 1798555979526,
+        "httpStatus": 200,
+        "accepted": true
+      },
+      "modelBodyConfirmed": true,
+      "sessionFingerprint": "bc080f63bbba",
+      "events": [
+        {
+          "type": "agent/inbox/spliced",
+          "sequence": 3,
+          "eventTimeMs": 1798555979026,
+          "target": "next-turn",
+          "marker": "probe",
+          "inserted": [
+            {
+              "idFingerprint": "700805d99876",
+              "submitFingerprint": "c1c4b1caf392"
+            }
+          ]
+        },
+        {
+          "type": "turn/start",
+          "sequence": 4,
+          "eventTimeMs": 1798555979029,
+          "turn": 1
+        },
+        {
+          "type": "agent/inbox/spliced",
+          "sequence": 5,
+          "eventTimeMs": 1798555979035,
+          "turn": 1,
+          "target": "next-turn",
+          "inserted": []
+        },
+        {
+          "type": "step/start",
+          "sequence": 6,
+          "eventTimeMs": 1798555979105,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 8,
+          "eventTimeMs": 1798555979115,
+          "turn": 1,
+          "step": 1,
+          "marker": "probe",
+          "submitFingerprint": "c1c4b1caf392"
+        },
+        {
+          "type": "user/message",
+          "sequence": 9,
+          "eventTimeMs": 1798555979118,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 10,
+          "eventTimeMs": 1798555979119,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "user/message",
+          "sequence": 11,
+          "eventTimeMs": 1798555979120,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "assistant/message",
+          "sequence": 17,
+          "eventTimeMs": 1798555988239,
+          "turn": 1,
+          "step": 1,
+          "provider": "deepseek-official",
+          "model": "deepseek-v4.1-flash"
+        },
+        {
+          "type": "step/end",
+          "sequence": 18,
+          "eventTimeMs": 1798555988241,
+          "turn": 1,
+          "step": 1
+        },
+        {
+          "type": "turn/end",
+          "sequence": 19,
+          "eventTimeMs": 1798555988243,
+          "turn": 1,
+          "endReason": "completed"
+        }
+      ]
+    }
+  ]
+}
