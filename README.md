@@ -1,4 +1,4 @@
-# 小鲸快递 1.0.0-rc.2
+# 小鲸快递 1.0.0
 
 小鲸快递在 DeepSeek Harness（DSH）的原生输入框上方显示投递回执、本次请求计时和待发消息追踪。完整范围见 [SPEC](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)。
 
@@ -8,12 +8,12 @@
 
 实现以 DSH **0.3.0-rc.5** 的 Web 插件接口为目标。用 `dsh --version` 核对宿主版本，实机结果以验收记录为准。
 
-在源码目录运行以下 PowerShell 命令。也可以先用 `npm pack` 生成 `whale-express-1.0.0-rc.2.tgz`，然后解包并从解出的 `package` 目录运行。从源代码运行前执行 \`npm ci\`。解包后在 \`package\` 目录中执行 \`npm ci --omit=dev\` 安装宿主存储依赖。插件使用 DSH 自带的 React。
+在源码目录运行以下 PowerShell 命令。也可以先用 `npm pack` 生成 `whale-express-1.0.0.tgz`，然后解包并从解出的 `package` 目录运行。从源代码运行前执行 \`npm ci\`。解包后在 \`package\` 目录中执行 \`npm ci --omit=dev\` 安装宿主存储依赖。插件使用 DSH 自带的 React。
 
 ```powershell
 $whaleHost = (Resolve-Path -LiteralPath 'src/host.js').Path.Replace('\', '/')
 $whaleName = ConvertTo-Json -InputObject $whaleHost -Compress
-$whalePatch = Join-Path ([System.IO.Path]::GetTempPath()) 'whale-express-1.0.0-rc.2.patch.yml'
+$whalePatch = Join-Path ([System.IO.Path]::GetTempPath()) 'whale-express-1.0.0.patch.yml'
 @('- insert:', '    - id: whale-express', "      name: $whaleName") |
     Set-Content -LiteralPath $whalePatch -Encoding utf8NoBOM
 
@@ -89,9 +89,9 @@ dsh --profile web --patch $whalePatch
 
 ## 紧急投递与兼容范围
 
-候选面向 Windows 上的 DSH Web 0.3.0-rc.5。具备所有者权限且宿主能确认队列状态时，可选「暂存旧信并请求停止」。前台停止与暂存状态均确认后，单独发送紧急稿。旧信由用户逐封恢复。原生停止可能保留旧信。若宿主不可确认、条目无法暂存或旧信已变动，请按 Q45 A 保留草稿并人工核对。
+此版本面向 Windows 上的 DSH Web 0.3.0-rc.5。具备所有者权限且宿主能确认队列状态时，可选「暂存旧信并请求停止」。前台停止与暂存状态均确认后，单独发送紧急稿。旧信由用户逐封恢复。当前暂存支持同一会话中可确认、仅含文本的待发旧信。包含附件或已被领取的条目应由用户在原队列人工核对。原生停止可能保留旧信。若宿主不可确认、条目无法暂存或旧信已变动，请按 Q45 A 保留草稿并人工核对。
 
-紧急面板可分开查看前台、后台任务和子 Agent。按当前 DSH 权限观察与停止指定任务。其他 DSH 版本、桌面版插件管理器及其他平台需另行验证。
+紧急面板可分开查看前台、后台任务和子 Agent。按当前 DSH 权限观察与停止指定任务。其他 DSH 版本、桌面版插件管理器及其他平台需另行验证。 [暂存与逐封恢复实机记录](docs/acceptance-issue-16.md)
 
 ## 卸载与重装
 
