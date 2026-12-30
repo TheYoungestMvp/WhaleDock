@@ -1,4 +1,4 @@
-# 小鲸快递 1.0.0-rc.1
+# 小鲸快递 1.0.0-rc.2
 
 小鲸快递在 DeepSeek Harness（DSH）的原生输入框上方显示投递回执、本次请求计时和待发消息追踪。完整范围见 [SPEC](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)。
 
@@ -8,12 +8,12 @@
 
 实现以 DSH **0.3.0-rc.5** 的 Web 插件接口为目标。用 `dsh --version` 核对宿主版本，实机结果以验收记录为准。
 
-在源码目录运行以下 PowerShell 命令。也可以先用 `npm pack` 生成 `whale-express-1.0.0-rc.1.tgz`，然后解包并从解出的 `package` 目录运行。插件运行时使用 DSH 自带的 React，无需安装插件 npm 依赖。
+在源码目录运行以下 PowerShell 命令。也可以先用 `npm pack` 生成 `whale-express-1.0.0-rc.2.tgz`，然后解包并从解出的 `package` 目录运行。从源代码运行前执行 \`npm ci\`。解包后在 \`package\` 目录中执行 \`npm install --omit=dev\` 安装宿主存储依赖。插件使用 DSH 自带的 React。
 
 ```powershell
 $whaleHost = (Resolve-Path -LiteralPath 'src/host.js').Path.Replace('\', '/')
 $whaleName = ConvertTo-Json -InputObject $whaleHost -Compress
-$whalePatch = Join-Path ([System.IO.Path]::GetTempPath()) 'whale-express-1.0.0-rc.1.patch.yml'
+$whalePatch = Join-Path ([System.IO.Path]::GetTempPath()) 'whale-express-1.0.0-rc.2.patch.yml'
 @('- insert:', '    - id: whale-express', "      name: $whaleName") |
     Set-Content -LiteralPath $whalePatch -Encoding utf8NoBOM
 
@@ -77,6 +77,8 @@ dsh --profile web --patch $whalePatch
 
 ## 紧急投递
 
+在 DSH Web `0.3.0-rc.5` 的普通所有者会话中，前台运行且原生队列只含本人纯文本消息时，可以填写紧急稿、核对旧消息并选择「暂存旧信并请求停止」。插件分别显示旧信状态、前台停止和新信去向。两项都确认后，选择「确认单独发送紧急信」。重连时可按原提交重新核对。紧急信执行结束后，用「恢复此封旧信」逐条放回原队列。同一原队列按先入顺序恢复，恢复操作不会自行开始新一轮。出现领取竞争、队列变化或确认缺失时，查看各条状态并人工核对。
+
 展开「紧急投递」填写紧急稿。前台任务运行时，可以请求停止。界面分别显示 DSH 受理停止请求、该轮前台的结束结果和新信写入位置。点击「查看旧消息队列」核对各条旧信，可用 DSH 原生队列处理旧信。旧消息仍可能继续执行，留在队列中的旧信可能先于新信写入。前台结束后，核对当前队列并点「确认发送紧急信」才会提交新信。DSH 宿主在入队前校验用户确认的队列版本。若旧队列已变化，草稿会保留，更新后须重新核对并确认。
 
 停止超时后，可以继续等待、在原生会话中处理当前任务，或选择「转为普通排队」。阅读原任务可能继续运行的提示，再点「确认转为普通排队」。草稿和原提交标识保存在当前浏览器标签页。刷新或断线恢复后，插件按原标识核对 DSH 队列及会话历史。证据缺失时显示待核实，保留原稿并锁定再次发送。
@@ -87,7 +89,7 @@ dsh --profile web --patch $whalePatch
 
 ## 紧急投递与兼容范围
 
-候选面向 Windows 上的 DSH Web 0.3.0-rc.5。当前支持 Q45 A 人工核对流程。原生停止后旧消息仍可能留在队列，在核对并确认前请保留紧急稿。旧消息的可靠暂存和手动恢复尚未通过 T10。
+候选面向 Windows 上的 DSH Web 0.3.0-rc.5。具备所有者权限且宿主能确认队列状态时，可选「暂存旧信并请求停止」。前台停止与暂存状态均确认后，单独发送紧急稿。旧信由用户逐封恢复。原生停止可能保留旧信。若宿主不可确认、条目无法暂存或旧信已变动，请按 Q45 A 保留草稿并人工核对。
 
 紧急面板可分开查看前台、后台任务和子 Agent。按当前 DSH 权限观察与停止指定任务。其他 DSH 版本、桌面版插件管理器及其他平台需另行验证。
 

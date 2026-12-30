@@ -1,6 +1,6 @@
 {
   "name": "whale-express",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "private": true,
   "description": "小鲸快递 · DeepSeek Harness 消息回执、请求计时与待发追踪",
   "type": "module",
@@ -23,7 +23,8 @@
         "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-renderer",
-        "@deepseek-ai/dsh-client-ui-session"
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }
   },
@@ -57,12 +58,17 @@
     "docs/acceptance-issue-16.md",
     "docs/acceptance-issue-23.md",
     "docs/acceptance-issue-24.md",
-    "docs/acceptance-issue-25.md"
+    "docs/acceptance-issue-25.md",
+    "src/urgent-staging.js"
   ],
   "scripts": {
     "typecheck": "tsc --project tsconfig.json"
   },
   "devDependencies": {
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.5",
+    "zod": "4.6.6"
   }
 }
