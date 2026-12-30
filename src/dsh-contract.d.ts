@@ -215,6 +215,7 @@ interface SubagentAddress {
 export type SessionAddress = { readonly kind: 'session'; readonly sessionId: string } | SubagentAddress;
 
 export interface ClientContext extends EffectScope {
+  readonly uiWorkspace: { openSession(sessionId: string): void };
   on(event: 'connection/reset', listener: () => void): () => void;
   readonly sessions: { binding(id: string): SessionBinding | undefined };
   readonly connection: {

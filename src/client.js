@@ -1964,7 +1964,7 @@ window.__ModuleLoader__.load({
     /** @typedef {{ id: string, text: string, oldIds: string[], stop?: StopRequest, submission?: UrgentSubmission, previous?: PriorUrgentDraft[], stagingStarted?: boolean }} UrgentDraft */
     /** @typedef {import('./urgent-staging').StagingRequest} StagingRequest */
     /** @typedef {import('./urgent-staging').StagingResult} StagingResult */
-    /** @typedef {{ sessionId: string, binding: SessionBinding, connection: ClientContext['connection'] }} UrgentSession */
+    /** @typedef {{ sessionId: string, binding: SessionBinding, connection: ClientContext['connection'], openSession: (id: string) => void }} UrgentSession */
 
     const urgentStopTimeout = 10_000;
 
@@ -1989,6 +1989,20 @@ window.__ModuleLoader__.load({
 
     /** @param {string} sessionId */
     const urgentStorageKey = sessionId => 'whale-express:urgent:' + sessionId;
+    const stagingSessionKey = 'whale-express:last-staged-session';
+
+    function lastStagedSession() {
+      try { return sessionStorage.getItem(stagingSessionKey); } catch { return null; }
+    }
+
+    /** @param {string} sessionId */
+    function clearStagedSession(sessionId) {
+      try {
+        if (lastStagedSession() === sessionId) sessionStorage.removeItem(stagingSessionKey);
+      } catch {
+        // Browser storage failure does not affect the host's copy of the operation.
+      }
+    }
 
     /** @param {string} sessionId @returns {UrgentDraft | undefined} */
     function loadUrgentDraft(sessionId) {
@@ -2087,7 +2101,7 @@ window.__ModuleLoader__.load({
     }
 
     /** @param {UrgentSession & { mailbox: Mailbox, letters: ReturnType<typeof observeLetters> }} props */
-    function UrgentDelivery({ sessionId, binding, connection, mailbox, letters }) {
+    function UrgentDelivery({ sessionId, binding, connection, mailbox, letters, openSession }) {
       const snapshot = useBoundSnapshot(binding.session);
       const events = useBoundSnapshot(binding.eventSource);
       const ready = !mailbox.reconciling && snapshot.openState === 'open';
@@ -2099,7 +2113,8 @@ window.__ModuleLoader__.load({
       const [asQueue, setAsQueue] = useState(() => false);
       const [storageUnavailable, setStorageUnavailable] = useState(() => false);
       const [confirmNewDraft, setConfirmNewDraft] = useState(() => false);
-      const [open, setOpen] = useState(() => draft !== undefined);
+      const pendingSession = lastStagedSession();
+      const [open, setOpen] = useState(() => draft !== undefined || pendingSession !== null);
       const [now, setNow] = useState(() => Date.now());
       const [stageResult, setStageResult] = useState(() => /** @type {StagingResult | undefined} */ (undefined));
       const [stagingBusy, setStagingBusy] = useState(() => false);
@@ -2178,6 +2193,7 @@ window.__ModuleLoader__.load({
           if (request.kind === 'stage' && current?.id === request.operationId
             && (result.kind === 'unavailable' || (result.operation === undefined && result.reason !== undefined))) {
             save({ ...current, stagingStarted: false });
+            clearStagedSession(sessionId);
             setReviewed(null);
             setNeedsReview(true);
           }
@@ -2361,6 +2377,9 @@ window.__ModuleLoader__.load({
           || urgentReviewStamp(currentMailbox, urgentReviewRows(currentMailbox, current, pendingLetterIds(currentMailbox)),
             actual.running, turn, current.stop) !== reviewed) return;
         if (!save({ ...current, stagingStarted: true }, true)) return;
+        try { sessionStorage.setItem(stagingSessionKey, sessionId); } catch {
+          // The draft and native session remain available from the ordinary session view.
+        }
         void callStaging({ kind: 'stage', sessionId, operationId: current.id, draft: current.text,
           queueRevision: revision, turnStart: turn.startSeq, pendingIds: {
             'next-step': inbox['next-step'].map(item => item.id), 'next-turn': inbox['next-turn'].map(item => item.id),
@@ -2377,20 +2396,27 @@ window.__ModuleLoader__.load({
             save({ id: crypto.randomUUID(), text: '', oldIds: currentIds });
           },
         }, '紧急投递'),
+        pendingSession !== null && pendingSession !== sessionId && staged === undefined
+          ? createElement('button', { type: 'button', onClick: () => openSession(pendingSession) }, '打开原暂存会话') : null,
         staged === undefined ? null : createElement('div', { 'data-whale-staging': staged.phase },
-          createElement('div', { role: 'status', 'data-whale-staging-stop': staged.stop }, staged.stop === 'stopped'
-            ? 'DSH 已确认该轮前台任务停止。' : staged.stop === 'waiting' ? '等待前台实际停止。' : '前台停止待核实，请人工核对。'),
+          createElement('div', { role: 'status', 'data-whale-staging-stop': staged.stop }, {
+            stopped: 'DSH 已确认该轮前台任务停止。', interrupted: 'DSH 已记录该轮前台任务因宿主退出中断。',
+            waiting: '等待前台实际停止。', unknown: '前台停止待核实，请人工核对。',
+          }[staged.stop]),
           createElement('div', { role: 'status', 'data-whale-staging-urgent': staged.urgent },
             { draft: '紧急稿已保留。', unknown: '紧急稿原提交待核实。', queued: '紧急信已排队。', written: '紧急信已写入。' }[staged.urgent]),
           createElement('label', null, '暂存操作的紧急稿', createElement('textarea', { value: staged.draft, readOnly: true, rows: 2 })),
           createElement('ul', null, ...staged.rows.map(item => createElement('li', { key: item.id, 'data-whale-staging-row': item.status },
             item.text, ' · ', item.target === 'next-turn' ? '下一轮' : '本轮下一步', ' · ', stagedRowLabel[item.status],
             item.canRestore ? createElement('button', { type: 'button', disabled: stagingBusy || connectionState !== 'connected',
-              onClick: () => void callStaging({ kind: 'restore', sessionId, operationId: staged.id, messageId: item.id }) }, '恢复此封旧信') : null))),
+              onClick: () => void callStaging({ kind: 'restore', sessionId, operationId: staged.id, messageId: item.id,
+                hostStartedAt: staged.hostStartedAt }) }, '恢复此封旧信') : null))),
           createElement('button', { type: 'button', disabled: !staged.canSend || stagingBusy || connectionState !== 'connected',
-            onClick: () => void callStaging({ kind: 'send', sessionId, operationId: staged.id }) }, '确认单独发送紧急信'),
+            onClick: () => void callStaging({ kind: 'send', sessionId, operationId: staged.id,
+              hostStartedAt: staged.hostStartedAt }) }, '确认单独发送紧急信'),
           staged.complete && draft?.stagingStarted ? createElement('button', { type: 'button', onClick: () => {
             save({ id: crypto.randomUUID(), text: '', oldIds: currentIds });
+            clearStagedSession(sessionId);
             setNeedsReview(true);
             setReviewed(null);
           } }, '新建紧急稿') : null),
@@ -2548,13 +2574,14 @@ window.__ModuleLoader__.load({
               if (!oldest.done) inactiveLetterHistories.delete(oldest.value);
             }
           });
-          const observers = { receipts, letters, management, urgent: { sessionId, binding, connection: ctx.connection }, stop };
+          const observers = { receipts, letters, management, urgent: { sessionId, binding, connection: ctx.connection,
+            openSession: (/** @type {string} */ id) => ctx.uiWorkspace.openSession(id) }, stop };
           byBinding.set(binding, observers);
           return observers;
         },
       }, ReceiptDock));
     }
 
-    return { inject: ['slots', 'sessions', 'conversation', 'connection', 'remote', 'remote.session'], apply };
+    return { inject: ['slots', 'sessions', 'conversation', 'connection', 'remote', 'remote.session', 'uiWorkspace'], apply };
   },
 });

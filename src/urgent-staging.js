@@ -10,6 +10,7 @@ import { z } from 'zod';
 /** @type {readonly InboxTarget[]} */
 const targets = ['next-step', 'next-turn'];
 const stopTimeout = 8_000;
+const processStartedAt = performance.timeOrigin;
 const offset = z.number().int().nonnegative();
 const target = z.enum(['next-step', 'next-turn']);
 const message = z.object({
@@ -23,6 +24,7 @@ const row = z.object({
   message,
   restored: z.boolean(),
   restoreAfter: offset.optional(),
+  restoreHost: z.number().optional(),
 });
 const operation = z.object({
   id: z.uuid(),
@@ -34,6 +36,8 @@ const operation = z.object({
   held: z.boolean(),
   holdAfter: offset.optional(),
   urgent: message.optional(),
+  submitAfter: offset.optional(),
+  submitHost: z.number().optional(),
   rows: z.array(row),
 });
 export const stagingDomain = defineDomain({
@@ -48,14 +52,14 @@ export const stagingRequest = z.discriminatedUnion('kind', [
   z.object({ ...common, kind: z.literal('status') }),
   z.object({ ...common, kind: z.literal('stage'), operationId: z.uuid(), draft: z.string().refine(value => /\S/u.test(value)),
     turnStart: offset, queueRevision: offset, pendingIds: z.object({ 'next-step': z.array(z.string()), 'next-turn': z.array(z.string()) }) }),
-  z.object({ ...common, kind: z.literal('send'), operationId: z.uuid() }),
-  z.object({ ...common, kind: z.literal('restore'), operationId: z.uuid(), messageId: z.string().min(1) }),
+  z.object({ ...common, kind: z.literal('send'), operationId: z.uuid(), hostStartedAt: z.number() }),
+  z.object({ ...common, kind: z.literal('restore'), operationId: z.uuid(), messageId: z.string().min(1), hostStartedAt: z.number() }),
 ]);
 
 /** @typedef {z.infer<typeof operation>} Operation */
 /** @typedef {z.infer<typeof stagingRequest>} StagingRequest */
 /** @typedef {{ id: string, target: InboxTarget, text: string, status: 'held'|'queued'|'claimed'|'written'|'unknown'|'restored', canRestore: boolean }} RowStatus */
-/** @typedef {{ id: string, draft: string, stop: 'waiting'|'stopped'|'unknown', phase: 'preparing'|'held'|'manual'|'sending'|'sent', urgent: 'draft'|'unknown'|'queued'|'written', canSend: boolean, complete: boolean, rows: RowStatus[] }} StagingStatus */
+/** @typedef {{ id: string, draft: string, hostStartedAt: number, stop: 'waiting'|'stopped'|'interrupted'|'unknown', phase: 'preparing'|'held'|'manual'|'sending'|'sent', urgent: 'draft'|'unknown'|'queued'|'written', canSend: boolean, complete: boolean, rows: RowStatus[] }} StagingStatus */
 /** @typedef {{ kind:'status', operation?: StagingStatus, reason?: string } | { kind:'unavailable' }} StagingResult */
 /** @typedef {{ get(key: string): Operation | undefined, put(key: string, value: Operation): Promise<void> }} StagingTable */
 
@@ -92,6 +96,9 @@ function evidence(agent, op, events) {
   const claimed = new Map();
   /** @type {Map<string, SessionEvent>} */
   const inserted = new Map();
+  /** @type {Set<string>} */
+  const restored = new Set();
+  const waiting = new Map(op.rows.filter(item => item.restoreAfter !== undefined).map(item => [item.message.id, item]));
   /** @type {Record<InboxTarget, string[]>} */
   const queues = { 'next-step': [], 'next-turn': [] };
   for (const { target, message } of op.rows) queues[target].push(message.id);
@@ -103,10 +110,15 @@ function evidence(agent, op, events) {
     const additions = data.inserted ?? [];
     const removed = queues[data.target].splice(data.start, data.removedCount ?? 0, ...additions.map(item => item.id));
     if (data.outcome !== 'canceled') for (const id of removed) claimed.set(id, event.seq);
-    for (const item of additions) inserted.set(item.id, event);
+    for (const item of additions) {
+      inserted.set(item.id, event);
+      const attempt = waiting.get(item.id);
+      if (attempt?.restoreAfter !== undefined && event.seq >= attempt.restoreAfter && data.target === attempt.target
+        && item.source.rpcId === attempt.message.source.rpcId) restored.add(item.id);
+    }
   }
-  const stopped = events.some(event => event.type === 'turn/end' && event.seq > op.turnStart
-    && event.data.turn === op.turn && event.data.reason?.kind === 'aborted');
+  const stopOutcome = events.find(event => event.type === 'turn/end' && event.seq > op.turnStart
+    && event.data.turn === op.turn)?.data.reason?.kind;
   const lastTurn = events.findLast(event => event.type === 'turn/end' || event.type === 'turn/start');
   const urgentEnd = op.urgent === undefined ? undefined : events.find(event => event.type === 'user/message' && event.data.id === op.urgent?.id);
   const urgentTurn = urgentEnd === undefined ? undefined
@@ -114,50 +126,61 @@ function evidence(agent, op, events) {
   const urgentDone = urgentEnd !== undefined && urgentTurn !== undefined && events.some(event => event.type === 'turn/end'
     && event.seq > urgentEnd.seq && event.data.turn === urgentTurn);
   const live = new Set(targets.flatMap(name => pending(agent, name).map(item => item.id)));
-  return { written, claimed, inserted, stopped, lastTurn, urgentDone, live };
+  const lastActivity = events.findLast(({ type }) => type === 'agent/inbox/spliced' || type === 'turn/start'
+    || type === 'turn/end' || type === 'step/start' || type === 'user/message')?.seq ?? -1;
+  return { written, claimed, inserted, restored, stopOutcome, lastTurn, urgentDone, live, lastActivity, end: agent.session.seq };
+}
+
+/** @param {ReturnType<typeof evidence> | undefined} facts @param {number | undefined} after @param {number | undefined} host */
+function stillUnappliedOnRestart(facts, after, host) {
+  // Only an earlier process and a fully reconciled log with no activity after the flushed cut
+  // can turn an interrupted intent back into an explicit action. Connection loss alone cannot.
+  return facts !== undefined && after !== undefined && host !== undefined && host !== processStartedAt
+    && facts.end >= after && facts.lastActivity < after;
 }
 
 /** @param {Operation} op @param {ReturnType<typeof evidence> | undefined} facts @param {HostAgent | undefined} agent @param {boolean} busy */
 function describe(op, facts, agent, busy) {
   /** @type {StagingStatus['stop']} */
-  const stop = facts?.stopped ? 'stopped' : Date.now() >= op.deadline || facts === undefined ? 'unknown' : 'waiting';
+  const stop = facts?.stopOutcome === 'aborted' ? 'stopped' : facts?.stopOutcome === 'interrupted' ? 'interrupted'
+    : Date.now() >= op.deadline || facts === undefined ? 'unknown' : 'waiting';
+  const stopVerified = stop === 'stopped' || stop === 'interrupted';
   /** @type {StagingStatus['urgent']} */
-  const urgent = op.urgent === undefined ? 'draft'
+  const urgent = op.urgent === undefined || stillUnappliedOnRestart(facts, op.submitAfter, op.submitHost) ? 'draft'
     : facts?.written.has(op.urgent.id) ? 'written' : facts?.live.has(op.urgent.id) ? 'queued' : 'unknown';
   const changed = facts === undefined || op.rows.some(({ message, restored, restoreAfter }) => !restored && restoreAfter === undefined
     && (facts.live.has(message.id) || facts.written.has(message.id)
       || (facts.inserted.get(message.id)?.seq ?? -1) > (op.holdAfter ?? -1)));
   const idle = agent?.status === 'idle';
-  const restoreAllowed = !busy && idle && op.held && facts !== undefined && stop === 'stopped'
-    && (op.urgent === undefined || facts.urgentDone
-      || (!facts.live.has(op.urgent.id) && urgent === 'unknown'));
+  const restoreAllowed = !busy && idle && op.held && facts !== undefined && stopVerified
+    && (urgent === 'draft' || facts.urgentDone
+      || (op.urgent !== undefined && !facts.live.has(op.urgent.id) && urgent === 'unknown'));
   /** @type {RowStatus[]} */
   const rows = op.rows.map((item, index) => {
     const id = item.message.id;
-    const insertion = facts?.inserted.get(id);
-    const restored = item.restored || (item.restoreAfter !== undefined && insertion !== undefined
-      && insertion.seq >= item.restoreAfter && insertion.data.target === item.target);
+    const restored = item.restored || facts?.restored.has(id) === true;
     const claim = facts?.claimed.get(id);
     const stillClaimed = claim !== undefined && facts?.lastTurn?.type === 'turn/start' && claim > facts.lastTurn.seq;
+    const held = op.held && !changed && !restored && (item.restoreAfter === undefined
+      || stillUnappliedOnRestart(facts, item.restoreAfter, item.restoreHost));
     /** @type {RowStatus['status']} */
     const status = facts?.written.has(id) ? 'written' : facts?.live.has(id) ? restored ? 'restored' : 'queued'
-      : stillClaimed ? 'claimed' : op.held && !changed && item.restoreAfter === undefined ? 'held' : 'unknown';
+      : stillClaimed ? 'claimed' : held ? 'held' : 'unknown';
     const prior = op.rows.slice(0, index).some(previous => previous.target === item.target && !previous.restored
-      && (previous.restoreAfter === undefined
-        || (facts?.inserted.get(previous.message.id)?.seq ?? -1) < previous.restoreAfter));
+      && facts?.restored.has(previous.message.id) !== true);
     return { id, target: item.target, text: item.message.content.map(part => part.text).join('\n'), status,
       canRestore: restoreAllowed && status === 'held' && !prior };
   });
   const complete = op.rows.every((item, index) => (item.restored || item.restoreAfter !== undefined)
     && (rows[index].status === 'restored' || rows[index].status === 'written'));
   /** @type {StagingStatus['phase']} */
-  const phase = op.held && !changed ? op.urgent === undefined ? 'held' : urgent === 'written' ? 'sent' : 'sending'
+  const phase = op.held && !changed ? urgent === 'draft' ? 'held' : urgent === 'written' ? 'sent' : 'sending'
     : busy ? 'preparing' : 'manual';
-  const canSend = !busy && phase === 'held' && idle && stop === 'stopped'
+  const canSend = !busy && phase === 'held' && idle && stopVerified
     && facts?.lastTurn?.type === 'turn/end' && facts.lastTurn.data.turn === op.turn
     && facts.live.size === 0 && op.rows.every(item => !item.restored && item.restoreAfter === undefined);
   /** @type {StagingStatus} */
-  const status = { id: op.id, draft: op.draft, stop, phase, urgent, canSend, complete, rows };
+  const status = { id: op.id, draft: op.draft, hostStartedAt: processStartedAt, stop, phase, urgent, canSend, complete, rows };
   return status;
 }
 
@@ -240,12 +263,15 @@ export function createUrgentStaging(ctx) {
       || (type === 'agent/inbox/spliced' && data.inserted?.some(item => item.source.rpcId === op.id)))) {
       return '原提交已在宿主日志中，紧急稿不重复投递。';
     }
-    const urgent = { id: crypto.randomUUID(), role: /** @type {const} */ ('user'),
+    if (!(await ctx.sessions?.flush(agent.session)) || !current(sessionId, agent, cut.end, signal)) {
+      return '投递前的宿主状态没有确认，紧急稿已保留。';
+    }
+    const urgent = op.urgent ?? { id: crypto.randomUUID(), role: /** @type {const} */ ('user'),
       source: { kind: /** @type {const} */ ('user'), rpcId: op.id }, content: [{ type: /** @type {const} */ ('text'), text: op.draft }] };
-    await store.put(sessionId, { ...op, urgent });
+    await store.put(sessionId, { ...op, urgent, submitAfter: cut.end, submitHost: processStartedAt });
     if (!current(sessionId, agent, cut.end, signal) || agent.status !== 'idle'
       || targets.some(name => pending(agent, name).length > 0)) return '投递条件变化，原稿待核实。';
-    // One native follow-up with a pre-recorded ID. Never invoke it again for this operation.
+    // The pre-recorded identity survives restart; any native admission prevents a repeat follow-up.
     agent.followup(urgent);
     if (!(await ctx.sessions?.flush(agent.session))) return '投递落盘结果待核实。';
   }
@@ -256,16 +282,21 @@ export function createUrgentStaging(ctx) {
     if (selected === undefined) return '旧信状态待人工核对。';
     return await agent.runMaintenance(async maintenance => {
       const cut = await readCut(agent, op.turnStart);
-      if (cut === undefined || !current(sessionId, agent, cut.end, signal) || maintenance.aborted
-        || !describe(op, evidence(agent, op, cut.events), agent, false).rows.some(item => item.id === messageId && item.canRestore)) {
+      if (cut === undefined || !current(sessionId, agent, cut.end, signal) || maintenance.aborted) {
         return '旧信状态变化，请人工核对。';
       }
-      const rows = op.rows.map(item => item === selected ? { ...item, restoreAfter: cut.end } : item);
+      const facts = evidence(agent, op, cut.events);
+      if (!describe(op, facts, agent, false).rows.some(item => item.id === messageId && item.canRestore)
+        || !(await ctx.sessions?.flush(agent.session)) || !current(sessionId, agent, cut.end, signal) || maintenance.aborted) {
+        return '旧信状态变化，请人工核对。';
+      }
+      const rows = op.rows.map(item => item === selected ? { ...item, restoreAfter: cut.end, restoreHost: processStartedAt } : item);
       await store.put(sessionId, { ...op, rows });
       if (!current(sessionId, agent, cut.end, signal) || maintenance.aborted) return '恢复结果待人工核对。';
 
       // Keep earlier restored rows ahead of this row and preserve the original target.
-      const prior = new Set(op.rows.filter(item => item.restored && item.target === selected.target).map(item => item.message.id));
+      const prior = new Set(op.rows.filter(item => item.target === selected.target
+        && (item.restored || facts.restored.has(item.message.id))).map(item => item.message.id));
       const queue = pending(agent, selected.target);
       const index = queue.findLastIndex(item => prior.has(item.id)) + 1;
       agent.inbox.splice?.(selected.target, index, 0, [selected.message]);
@@ -294,6 +325,10 @@ export function createUrgentStaging(ctx) {
       if (storage !== 'ready' || store === undefined || agent?.session.header.origin === 'subagent') return { kind: 'unavailable' };
       const op = store.get(sessionId);
       if (request.kind === 'status' || active.has(sessionId)) return await status(sessionId, op, agent);
+      if ((request.kind === 'send' || request.kind === 'restore') && request.hostStartedAt !== processStartedAt) {
+        const prior = await status(sessionId, op, agent);
+        return prior.kind === 'status' ? { ...prior, reason: '宿主已重启，请核对状态后重新确认。' } : prior;
+      }
       if (agent === undefined || typeof agent.inbox.splice !== 'function' || typeof agent.runMaintenance !== 'function'
         || typeof agent.cancel !== 'function') return { kind: 'unavailable' };
 
@@ -307,7 +342,7 @@ export function createUrgentStaging(ctx) {
             && prior?.kind === 'status' && prior.operation?.complete === true);
           if (replaceable) reason = await stage(request, agent, store, signal);
         } else if (op?.id === request.operationId) {
-          if (request.kind === 'send' && op.urgent === undefined) reason = await send(sessionId, agent, store, op, signal);
+          if (request.kind === 'send') reason = await send(sessionId, agent, store, op, signal);
           if (request.kind === 'restore') reason = await restore(sessionId, agent, store, op, request.messageId, signal);
         }
       } catch {
