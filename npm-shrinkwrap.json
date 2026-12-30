@@ -1,0 +1,117 @@
+{
+  "name": "whale-express",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "whale-express",
+      "version": "1.0.0",
+      "dependencies": {
+        "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.5",
+        "zod": "4.6.6"
+      },
+      "devDependencies": {
+        "typescript": "5.9.3"
+      },
+      "engines": {
+        "dsh": "0.3.0-rc.5"
+      }
+    },
+    "node_modules/@deepseek-ai/cordis": {
+      "version": "4.2.1",
+      "resolved": "https://registry.npmjs.org/@deepseek-ai/cordis/-/cordis-4.2.1.tgz",
+      "integrity": "sha512-Rjk4v00CUpqyKhH9jdvK+Y8nPLQs249EiCz363d+rApBuGsPGTreV6zP3UAsS+7D2MAmwhT4S6kk20S2Pv8Irw==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "@deepseek-ai/cosmokit": "~1.10.1",
+        "@standard-schema/spec": "^1.1.0"
+      },
+      "bin": {
+        "cordis": "bin.js"
+      },
+      "peerDependencies": {
+        "@deepseek-ai/cordis-plugin-include": "~1.2.1",
+        "@deepseek-ai/cordis-plugin-loader": "~1.2.1"
+      },
+      "peerDependenciesMeta": {
+        "@deepseek-ai/cordis-plugin-include": {
+          "optional": true
+        },
+        "@deepseek-ai/cordis-plugin-loader": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@deepseek-ai/cosmokit": {
+      "version": "1.10.1",
+      "resolved": "https://registry.npmjs.org/@deepseek-ai/cosmokit/-/cosmokit-1.10.1.tgz",
+      "integrity": "sha512-Bt+qKeTm3T+07KAgycJ4CovtSOBeb3XVxqDGa6tKj/UR7qaw2qFeXvGEzdfziQ2pBNSEO21myoREMI6Yy4XyxA==",
+      "license": "MIT"
+    },
+    "node_modules/@deepseek-ai/dsh-storage": {
+      "version": "0.3.0-rc.5",
+      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-storage/-/dsh-storage-0.3.0-rc.5.tgz",
+      "integrity": "sha512-pu46vmV3JVeh4KPmOTTzNN8UaDT3UKB6v/+EsfTX5N5DOrSKIKPz3nX1Gt2K4J6gvHUSKnJt7XiLvMPD7u4KRQ==",
+      "license": "MIT",
+      "peer": true,
+      "peerDependencies": {
+        "@deepseek-ai/cordis": "~4.2.1"
+      }
+    },
+    "node_modules/@deepseek-ai/dsh-storage-domain": {
+      "version": "0.3.0-rc.5",
+      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-storage-domain/-/dsh-storage-domain-0.3.0-rc.5.tgz",
+      "integrity": "sha512-R3msyd3Q7h41RaLh4/uIOImHBRcPoKwcVPl1eaSO9BrY6zZ/Y5G6iu2bRmxQXdFDDl6Kr/gx7KKBGN7JuyGG/w==",
+      "license": "MIT",
+      "dependencies": {
+        "@deepseek-ai/schemastery": "~3.20.1",
+        "zod": "4.6.6"
+      },
+      "peerDependencies": {
+        "@deepseek-ai/cordis": "~4.2.1",
+        "@deepseek-ai/dsh-storage": "0.3.0-rc.5"
+      }
+    },
+    "node_modules/@deepseek-ai/schemastery": {
+      "version": "3.20.1",
+      "resolved": "https://registry.npmjs.org/@deepseek-ai/schemastery/-/schemastery-3.20.1.tgz",
+      "integrity": "sha512-VO/7ZNkNYFUgyZu/ncJBvBmSI6K9WIdUbPByaFxHHANPS+89XTOYBNffU3MWJv6V9ZT0LfmaQDHzW8G8zrxZOQ==",
+      "license": "MIT",
+      "dependencies": {
+        "@deepseek-ai/cosmokit": "~1.10.1",
+        "@standard-schema/spec": "^1.1.0"
+      }
+    },
+    "node_modules/@standard-schema/spec": {
+      "version": "1.1.0",
+      "resolved": "https://registry.npmjs.org/@standard-schema/spec/-/spec-1.1.0.tgz",
+      "integrity": "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==",
+      "license": "MIT"
+    },
+    "node_modules/typescript": {
+      "version": "5.9.3",
+      "resolved": "https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz",
+      "integrity": "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==",
+      "dev": true,
+      "license": "Apache-2.0",
+      "bin": {
+        "tsc": "bin/tsc",
+        "tsserver": "bin/tsserver"
+      },
+      "engines": {
+        "node": ">=14.17"
+      }
+    },
+    "node_modules/zod": {
+      "version": "4.6.6",
+      "resolved": "https://registry.npmjs.org/zod/-/zod-4.6.6.tgz",
+      "integrity": "sha512-4UmzQUF5fxvfcYHlbjBmejU+w+hbDnWFx4aS8kBx7nPBHcO2SqPbpAG8snbdg+Xse4pRefR98hgjFgIMCI/UhA==",
+      "license": "MIT",
+      "funding": {
+        "url": "https://github.com/sponsors/colinhacks"
+      }
+    }
+  }
+}

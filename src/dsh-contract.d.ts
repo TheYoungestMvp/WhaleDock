@@ -20,12 +20,18 @@ export interface SessionSnapshot {
 }
 
 export interface InputState {
+  readonly draft?: string;
+  readonly draftRev?: number;
   readonly phase: 'plain' | 'adjudicating' | 'claimed' | 'submitting' | 'sending';
 }
 
 interface EffectScope {
   effect(start: () => () => void): () => void;
 }
+
+type RemoteResult<T> = { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: { readonly code: string } };
+type AcceptedCommand = RemoteResult<{ readonly accepted: true }>;
 
 export interface SessionBinding {
   readonly ctx: EffectScope;
@@ -34,6 +40,7 @@ export interface SessionBinding {
     cancel(): Promise<{ readonly ok: true; readonly value: { readonly accepted: true } } | { readonly ok: false }>;
     readonly projections: {
       faceOf(key: 'inbox'): Observable<Inbox | undefined>;
+      faceOf(key: 'subagentCatalog'): Observable<readonly SubagentCatalogEntry[] | undefined>;
       seqOf(key: 'inbox'): number | undefined;
     };
   };
@@ -111,6 +118,8 @@ type RpcResult = { readonly ok: true; readonly value: unknown } | { readonly ok:
 export interface HostAgent {
   readonly status: string;
   followup(message: InboxMessage & { readonly role: 'user' }): void;
+  cancel(cause: { kind: 'user' }, options: { keepInbox: true }): void;
+  runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>;
   readonly session: {
     readonly header: { readonly origin?: string };
     readonly seq: number;
@@ -126,6 +135,13 @@ export interface HostAgent {
 
 export interface HostContext {
   readonly agents: { get(sessionId: string): HostAgent | undefined };
+  readonly sessions?: { flush(session: HostAgent['session']): Promise<boolean> };
+  readonly storageDomain?: {
+    open(spec: typeof import('./urgent-staging').stagingDomain): Promise<{
+      table(name: 'operations'): import('./urgent-staging').StagingTable;
+      close(): Promise<void>;
+    }>;
+  };
   readonly sessionController: {
     resolveAgent(sessionId: string): Promise<{ agent: HostAgent } | { error: unknown }>;
     updateQueue(request: {
@@ -138,8 +154,12 @@ export interface HostContext {
     handle(channel: '/whale-express', handler: (
       endpoint: string, payload: unknown, signal: AbortSignal, peer: { readonly principal: { readonly kind: string } },
     ) => Promise<{ ok: true; value: QueueResult }>): () => Promise<void>;
+    handle(channel: '/whale-express-staging', handler: (
+      endpoint: string, payload: unknown, signal: AbortSignal, peer: { readonly principal: { readonly kind: string } },
+    ) => Promise<{ ok: true; value: import('./urgent-staging').StagingResult }>): () => Promise<void>;
   } };
   effect(start: () => () => Promise<void>): void;
+  inject(names: string[], callback: (context: HostContext) => void): void;
 }
 
 export interface SessionEvent {
@@ -163,6 +183,7 @@ export interface SessionEvent {
     readonly callId?: string;
     readonly name?: string;
     readonly chunk?: ModelChunk;
+    readonly attemptId?: string;
     readonly meta?: { readonly operation?: unknown; readonly path?: unknown; readonly diffs?: unknown };
     readonly inserted?: readonly InboxMessage[];
     readonly stream?: readonly StreamRecord[];
@@ -181,7 +202,7 @@ interface SessionEventWindow {
   readonly hasMore: boolean;
   readonly entries: readonly SessionEventEntry[];
   readonly change: { readonly kind: 'replace' | 'prepend' | 'append'; readonly entries: readonly SessionEventEntry[] }
-    | { readonly kind: 'settle-assistant'; readonly entry?: SessionEventEntry };
+    | { readonly kind: 'settle-assistant'; readonly attemptId?: string; readonly entry?: SessionEventEntry };
 }
 
 export interface AttemptOpening {
@@ -196,8 +217,21 @@ type AttemptFrame =
   | { readonly type: 'chunk'; readonly attemptId: string; readonly time: number; readonly chunk: ModelChunk }
   | { readonly type: 'end'; readonly attemptId: string; readonly outcome: { readonly kind: 'abandoned' } | { readonly kind: 'committed'; readonly seq: number } };
 
+interface FollowProjections {
+  readonly values: {
+    readonly subagent?: { readonly seq: number } | null;
+    readonly subagentTiming?: {
+      readonly active?: { readonly since: number };
+      readonly lastTurnCompleted?: boolean;
+      readonly lastTurnEndedAt?: number;
+    };
+  };
+}
+
 type FollowFrame =
-  | { readonly type: 'snapshot'; readonly hasMore: boolean; readonly records: readonly { readonly event: SessionEvent }[]; readonly assistantStream?: { readonly activeAttempt?: AttemptOpening & { readonly stream: readonly StreamRecord[] } } }
+  | { readonly type: 'snapshot'; readonly hasMore: boolean; readonly records: readonly { readonly event: SessionEvent }[];
+    readonly projections: FollowProjections;
+    readonly assistantStream?: { readonly activeAttempt?: AttemptOpening & { readonly stream: readonly StreamRecord[] } } }
   | { readonly type: 'event'; readonly event: SessionEvent }
   | { readonly type: 'assistant-stream'; readonly frame: AttemptFrame };
 
@@ -210,29 +244,59 @@ interface SubagentAddress {
 
 export type SessionAddress = { readonly kind: 'session'; readonly sessionId: string } | SubagentAddress;
 
+export interface SubagentCatalogEntry {
+  readonly id: string;
+  readonly mode: SubagentAddress['mode'] | 'external';
+  readonly label?: string;
+  readonly name?: string;
+}
+
+export interface JobRow {
+  readonly id: string;
+  readonly label: string;
+  readonly owner?: string;
+  readonly status: 'running' | 'stopping' | 'completed' | 'killed' | 'failed';
+}
+
+export type TaskAction = 'session/follow' | 'session/cancel' | 'session/projections' | 'job/list' | 'job/kill' | 'subagents/interruptByUser';
+
 export interface ClientContext extends EffectScope {
+  readonly uiWorkspace: { openSession(sessionId: string): void };
   on(event: 'connection/reset', listener: () => void): () => void;
   readonly sessions: { binding(id: string): SessionBinding | undefined };
+  readonly uiSession: {
+    whenAccess(sessionId: string, action: TaskAction, callback: () => () => void): () => void;
+  };
   readonly connection: {
     readonly state: Observable<'connected' | 'connecting' | 'disconnected' | undefined>;
     readonly generation: Observable<{ readonly id: number } | undefined>;
-    readonly rpc: { call(channel: '/whale-express', endpoint: 'queue', payload: QueueRequest, signal: AbortSignal): Promise<RpcResult> };
+    readonly rpc: {
+      call(channel: '/whale-express', endpoint: 'queue', payload: QueueRequest, signal: AbortSignal): Promise<RpcResult>;
+      call(channel: '/whale-express-staging', endpoint: 'staging', payload: import('./urgent-staging').StagingRequest,
+        signal: AbortSignal): Promise<{ readonly ok: true; readonly value: import('./urgent-staging').StagingResult } | { readonly ok: false }>;
+    };
   };
-  readonly uiSession: { whenAccess(sessionId: string, action: 'session/follow', callback: () => () => void): () => void };
-  readonly remote: { readonly session: {
-    projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<
-      | { readonly ok: false }
-      | { readonly ok: true; readonly value: null
-        | { readonly kind: 'migration-required' }
-        | { readonly kind: 'sequenced'; readonly asOfSeq: number; readonly values: { readonly inbox?: Inbox } } }
-    >;
-    follow(request: {
-      readonly address: SessionAddress;
-      readonly assistantStream: true;
-      readonly maxMessages: number;
-      readonly turnWindow: { readonly minMessages: number; readonly minTurns: number };
-    }, signal: AbortSignal): AsyncIterable<FollowFrame>;
-  } };
+  readonly remote: {
+    readonly job: {
+      list(request: { readonly sessionId: string }, signal: AbortSignal): AsyncIterable<{ readonly type: 'rows'; readonly jobs: readonly JobRow[] }>;
+      kill(request: { readonly sessionId: string; readonly jobId: string }): Promise<RemoteResult<{ readonly outcome: 'requested' | 'already-finished' }>>;
+    };
+    readonly subagents: { interruptByUser(childSessionId: string): Promise<AcceptedCommand> };
+    readonly session: {
+      projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<
+        | { readonly ok: false }
+        | { readonly ok: true; readonly value: null
+          | { readonly kind: 'migration-required' }
+          | { readonly kind: 'sequenced'; readonly asOfSeq: number; readonly values: { readonly inbox?: Inbox } } }
+      >;
+      follow(request: {
+        readonly address: SessionAddress;
+        readonly assistantStream?: true;
+        readonly maxMessages: number;
+        readonly turnWindow: { readonly minMessages: number; readonly minTurns: number };
+      }, signal: AbortSignal): AsyncIterable<FollowFrame>;
+    };
+  };
   readonly conversation: { input: { for(scope: EffectScope): { state: Observable<InputState> } } };
   readonly slots: {
     inject(name: 'conversation.input.dock', register: () => () => void): void;
@@ -245,14 +309,15 @@ export interface ClientContext extends EffectScope {
 }
 
 interface ReactExports {
-  createElement<Props>(type: string | ((props: Props) => unknown), props: Props | null, ...children: unknown[]): unknown;
-  useId(): string;
-  useMemo<T>(factory: () => T, dependencies: readonly unknown[]): T;
-  useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
-  useState<T>(initial: () => T): [T, (value: T) => void];
+  createElement(type: string, props: Record<string, unknown> | null, ...children: unknown[]): unknown;
+  createElement<Props>(type: (props: Props) => unknown, props: Props & { key?: string | number }): unknown;
   useEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
   useLayoutEffect(effect: () => void | (() => void), dependencies: readonly unknown[]): void;
+  useId(): string;
+  useMemo<T>(factory: () => T, dependencies: readonly unknown[]): T;
   useRef<T>(initial: T): { current: T };
+  useState<T>(initial: () => T): [T, (value: T | ((previous: T) => T)) => void];
+  useSyncExternalStore<T>(subscribe: Observable<T>['subscribe'], getSnapshot: () => T): T;
 }
 
 declare global {

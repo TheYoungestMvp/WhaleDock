@@ -1,6 +1,6 @@
 {
   "name": "whale-express",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "小鲸快递 · DeepSeek Harness 消息回执、请求计时与待发追踪",
   "type": "module",
@@ -19,14 +19,17 @@
     "client": {
       "platform": "web",
       "inject": [
+        "@deepseek-ai/dsh-api-job-controller",
         "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-renderer",
-        "@deepseek-ai/dsh-client-ui-session"
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }
   },
   "files": [
+    "npm-shrinkwrap.json",
     "cordis.patch.yml",
     "src/client.js",
     "src/host.js",
@@ -38,19 +41,35 @@
     "docs/acceptance-issue-7.md",
     "docs/acceptance-issue-8.md",
     "docs/acceptance-issue-9.md",
-    "docs/acceptance-issue-10.md",
     "docs/acceptance-issue-11.md",
     "docs/acceptance-issue-12.md",
     "docs/acceptance-issue-13.md",
     "docs/acceptance-issue-14.md",
+    "docs/acceptance-issue-20.md",
+    "docs/acceptance-issue-22.md",
+    "docs/acceptance-issue-19.md",
+    "docs/acceptance-issue-21.md",
+    "docs/acceptance-issue-26.md",
+    "docs/acceptance-issue-10.md",
     "docs/acceptance-issue-27.md",
     "docs/day15-whale-express.md",
-    "docs/day15-evidence/"
+    "docs/day15-evidence/",
+    "docs/acceptance-issue-17.md",
+    "docs/acceptance-issue-18.md",
+    "docs/acceptance-issue-16.md",
+    "docs/acceptance-issue-23.md",
+    "docs/acceptance-issue-24.md",
+    "docs/acceptance-issue-25.md",
+    "src/urgent-staging.js"
   ],
   "scripts": {
     "typecheck": "tsc --project tsconfig.json"
   },
   "devDependencies": {
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.5",
+    "zod": "4.6.6"
   }
 }
