@@ -1,6 +1,6 @@
 // DSH's Web loader supplies its shared React runtime to this factory.
 window.__ModuleLoader__.load({
-  id: 'whale-express',
+  id: 'whaledock',
   factory(loadModule) {
     const { createElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } = loadModule('react');
 
@@ -531,22 +531,21 @@ window.__ModuleLoader__.load({
     /** @param {{ timing?: Timing }} props */
     function TimingDetails({ timing }) {
       const started = timing?.acceptedAt;
-      return createElement('details', { 'data-whale-timing': true },
-        createElement('summary', null, '本次计时'),
-        createElement('p', null, '回音和正文耗时从 DSH 首次确认入队起算。调用启动使用本页从原生提交起观测到的时间。'),
-        createElement('p', { 'data-whale-accepted': started ?? '' },
-          started === undefined ? 'DSH 已接收 · 受理时刻不可确认' : `DSH 受理 ${clock(started)}（计时起点）`),
+      return createElement('section', { 'data-whale-timing': true },
+        createElement('div', { className: 'wd-origin', 'data-whale-accepted': started ?? '' },
+          createElement('strong', null, 'DSH 已接收'),
+          createElement('span', null, started === undefined ? '受理时刻不可确认' : clock(started)),
+          timing?.turn === undefined ? null : createElement('span', null, '首次写入第 ' + timing.turn + ' 轮第 ' + timing.step + ' 步')),
         timing?.unavailable ? createElement('p', null, '当前无法读取模型事件，已核实的记录仍可查看。') : null,
-        timing?.turn === undefined ? null : createElement('p', null, `首次写入第 ${timing.turn} 轮第 ${timing.step} 步`),
         timing?.attempts.length ? createElement('ol', null, ...timing.attempts.map((attempt, index) =>
           createElement('li', { key: index, 'data-whale-attempt': index + 1, 'data-whale-outcome': attempt.outcome },
-            createElement('div', null, `第 ${index + 1} 次调用 · ${attemptOutcome[attempt.outcome]}`),
+            createElement('strong', null, `第 ${index + 1} 次调用 · ${attemptOutcome[attempt.outcome]}`),
             attempt.failure === undefined ? null : createElement('p', null,
               `${failureGuidance[attempt.failure].title}。最后确认：${lastPhase(attempt)}。${failureGuidance[attempt.failure].guidance}`),
             createElement('dl', null,
               createElement('dt', null, '模型调用'),
               createElement('dd', { 'data-whale-call': attempt.startObservedMs ?? '' }, attempt.startObservedMs === undefined
-                ? '启动时刻不可确认' : `本页观测到启动，提交后约 ${Math.round(attempt.startObservedMs)} ms`),
+                ? '启动时刻不可确认' : `提交后约 ${Math.round(attempt.startObservedMs)} ms`),
               createElement('dt', null, '模型回音'),
               createElement('dd', { 'data-whale-response': attempt.responseAt ?? '' },
                 outputTime(attempt.responseAt, started, attempt.outcome === 'running' ? '等待有效输出' : '未确认')),
@@ -554,7 +553,8 @@ window.__ModuleLoader__.load({
               createElement('dd', { 'data-whale-body': attempt.bodyAt ?? '' },
                 outputTime(attempt.bodyAt, started, attempt.outcome === 'running' ? '等待非空正文' : '未观测到正文'))),
             attempt.atSettlement ? createElement('p', null, '部分时间取自已有输出的结算记录。') : null)))
-          : createElement('p', null, timing?.closed ? '该步未取得模型调用记录。' : '等待可关联的模型调用记录。'));
+          : createElement('p', null, timing?.closed ? '该步未取得模型调用记录。' : '等待可关联的模型调用记录。'),
+        createElement('small', null, '调用启动由本页从提交时起计时，回音和正文耗时从 DSH 首次确认入队起算。'));
     }
 
     const decorationPoints = { none: 0, shell: 2, star: 4 };
@@ -575,7 +575,10 @@ window.__ModuleLoader__.load({
       return deliveries + shells + Number(firstDelivery) + Number(firstFollowUp);
     }
 
-    const growthArchiveFormat = 'whale-express-growth';
+    // Persisted names are shared with existing tabs, preferences and draft sessions.
+    const storageNamespace = 'whale-express';
+    const growthDatabaseName = storageNamespace + '-growth';
+    const growthArchiveFormat = 'whaledock-growth';
     const growthArchiveVersion = 1;
     const growthArchiveMaxBytes = 32 * 1024 * 1024;
     const growthArchiveMimeType = 'application/json';
@@ -705,7 +708,8 @@ window.__ModuleLoader__.load({
 
     /** @param {unknown} value @returns {GrowthArchive} */
     function validateGrowthArchive(value) {
-      requireArchive(archiveRecord(value) && value.format === growthArchiveFormat, '这不是小鲸快递的成长存档。');
+      requireArchive(archiveRecord(value) && (value.format === growthArchiveFormat || value.format === growthDatabaseName),
+        '请选择 WhaleDock 成长存档。');
       requireArchive(value.version === growthArchiveVersion, '此存档的格式版本不受支持。');
       const fields = archiveFields(value, ['format', 'version', 'savedAt', 'growth', 'decorations', 'species', 'rewards'],
         '存档字段不完整或包含未识别的字段。');
@@ -866,7 +870,6 @@ window.__ModuleLoader__.load({
       return { progress: { ...state, shellAvailable: !todayState.shellPicked }, changed };
     }
 
-    const growthDatabaseName = 'whale-express-growth';
     const archiveBackupKey = 'before-overwrite';
     const archiveMigrationKey = 'species-and-reward-keys-v1';
     const growthArchiveStores = ['progress', 'deliveries', 'species', 'encounters', 'archive'];
@@ -901,7 +904,8 @@ window.__ModuleLoader__.load({
     /** @param {'delivery' | 'encounter'} kind @param {string} key */
     async function rewardToken(kind, key) {
       if (!canFingerprintRewards) return key;
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([growthArchiveFormat, kind, key])));
+      // Reuse the v1 reward token namespace to avoid counting old deliveries twice.
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([growthDatabaseName, kind, key])));
       return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
     }
 
@@ -917,7 +921,7 @@ window.__ModuleLoader__.load({
     }
 
     async function readLegacySpecies() {
-      const request = indexedDB.open('whale-express');
+      const request = indexedDB.open(storageNamespace);
       let missing = false;
       request.onupgradeneeded = () => {
         // Avoid creating a legacy database for a fresh profile.
@@ -1265,7 +1269,7 @@ window.__ModuleLoader__.load({
     const waitToExpand = 3000;
     const celebrationDuration = 5000;
     const typingPause = 1500;
-    const minimalPreference = 'whale-express:minimal';
+    const minimalPreference = storageNamespace + ':minimal';
 
     function oceanPreferences() {
       /** @type {Set<() => void>} */
@@ -1525,10 +1529,25 @@ window.__ModuleLoader__.load({
       };
     }
 
+    // Keep the reef anchored to the far edge as the water changes depth.
+    function Reef() {
+      return createElement('svg', { className: 'wd-reef', viewBox: '0 0 164 108', 'aria-hidden': true, preserveAspectRatio: 'xMaxYMax meet' },
+        createElement('path', { fill: 'currentColor', opacity: .22, d: 'M0 108Q26 91 60 93T139 80L164 78V108Z' }),
+        createElement('path', { fill: 'currentColor', opacity: .45,
+          d: 'M135 91C110 72 121 65 107 55Q125 57 135 91M140 91C125 54 151 50 141 26C161 49 135 72 140 91M143 93Q143 64 164 59Q151 65 143 93M53 101Q47 85 34 84Q49 84 53 101M55 101Q53 82 65 73Q57 89 55 101' }),
+        createElement('path', { stroke: 'currentColor', strokeWidth: 2.6, strokeLinecap: 'round', fill: 'none', opacity: .62,
+          d: 'M97 99Q98 78 91 63M96 84Q84 82 83 74M96 79Q105 72 103 64M103 70L110 66M89 81L88 77' }),
+        createElement('path', { fill: 'currentColor', opacity: .34, d: 'M40 108Q114 83 164 86V108Z' }),
+        createElement('g', { stroke: 'currentColor', strokeWidth: 1.2, opacity: .65, fill: 'none' },
+          createElement('circle', { cx: 110, cy: 42, r: 2.7 }),
+          createElement('circle', { cx: 104, cy: 29, r: 1.5 }),
+          createElement('circle', { cx: 49, cy: 60, r: 1.6 })));
+    }
+
     /** @param {{ id: string, oceanRef: { current: HTMLDivElement | null }, toggleRef: { current: HTMLButtonElement | null }, celebrating: boolean, height: number, heightLimit: number, resize: (height: number) => void, content: unknown }} props */
     function OceanPanel({ id, oceanRef, toggleRef, celebrating, height, heightLimit, resize, content }) {
       const drag = useRef(/** @type {{ pointer: number, y: number, height: number } | null} */ (null));
-      const minimum = Math.min(minOceanHeight, Math.max(24, Math.floor(heightLimit / 2)));
+      const minimum = Math.min(minOceanHeight, Math.max(32, Math.floor(heightLimit / 2)));
       const visibleHeight = Math.min(Math.max(height, minimum), heightLimit);
       const resizable = heightLimit > minimum;
 
@@ -1546,20 +1565,15 @@ window.__ModuleLoader__.load({
       }
 
       return createElement('div', {
-        id, ref: oceanRef, 'data-whale-ocean-panel': '',
-        style: {
-          position: 'relative', height: visibleHeight, overflow: 'hidden', borderRadius: '0.5rem',
-          color: '#e6f7fb', background: 'linear-gradient(#317d92, #164a68 65%, #123953)',
-        },
-      }, celebrating ? createElement('style', null,
-        '@keyframes whale-express-celebrate { 50% { transform: translateY(-0.3em) rotate(-8deg); } }'
-        + '@media (prefers-reduced-motion: no-preference) { [data-whale-celebration] { animation: whale-express-celebrate 650ms ease-in-out 2; } }') : null,
+        id, ref: oceanRef, 'data-whale-ocean-panel': '', 'data-whale-celebration': celebrating || undefined,
+        style: { height: visibleHeight },
+      },
       content,
       createElement('div', {
         role: 'separator', tabIndex: 0, 'aria-label': '调整海洋高度', 'aria-orientation': 'horizontal',
         'aria-valuemin': minimum, 'aria-valuemax': heightLimit, 'aria-valuenow': visibleHeight,
         style: {
-          position: 'absolute', inset: '0 0 auto', height: 20, display: resizable ? 'grid' : 'none', placeItems: 'center',
+          position: 'absolute', inset: '0 0 auto', margin: 'auto', width: '24%', height: 16, display: resizable ? 'grid' : 'none', placeItems: 'center',
           touchAction: 'none', cursor: 'ns-resize', userSelect: 'none', outlineOffset: '-2px',
         },
         /** @param {PointerEvent & { currentTarget: HTMLElement }} event */
@@ -2425,7 +2439,7 @@ window.__ModuleLoader__.load({
      */
     function manageLetters({ session }, ctx, letters) {
       const { sessionId } = session;
-      const storageKey = 'whale-express:queue-drafts:' + sessionId;
+      const storageKey = storageNamespace + ':queue-drafts:' + sessionId;
       /** @type {{ draft?: QueueDraft, merge?: MergeDraft }} */
       let saved = {};
       try {
@@ -2466,7 +2480,7 @@ window.__ModuleLoader__.load({
       /** @param {import('./dsh-contract').QueueRequest} request */
       async function call(request) {
         try {
-          const result = await ctx.connection.rpc.call('/whale-express', 'queue', request,
+          const result = await ctx.connection.rpc.call('/whaledock', 'queue', request,
             AbortSignal.any([lifetime.signal, AbortSignal.timeout(8000)]));
           if (result.ok && result.value !== null && typeof result.value === 'object' && 'kind' in result.value) return result.value;
         } catch {
@@ -2708,24 +2722,16 @@ window.__ModuleLoader__.load({
 
     // DSH's color-scheme drives the artwork without resetting the scene.
     const oceanStyles = `
-      .whale-ocean, .whale-guide {
+      [data-whale-ocean-panel], .whale-guide {
         position: relative;
         display: block;
         width: 100%;
-        height: 120px;
-        margin: 0.35rem 0 0;
         padding: 0;
-        border: 1px solid light-dark(#7ba9a2, #3d6088);
-        border-radius: 0.65rem;
+        border: 0;
+        border-radius: var(--dsw-radius-md, 12px);
         overflow: hidden;
-        cursor: pointer;
-        touch-action: manipulation;
-        color: light-dark(#244f56, #d7f8ff);
-        background:
-          radial-gradient(ellipse at 22% -20%, light-dark(#fff7d9, #3579a7), transparent 64%),
-          radial-gradient(ellipse at 79% 71%, light-dark(#d9efd5a8, #30558075), transparent 58%),
-          radial-gradient(light-dark(#487e822b, transparent) 0.45px, transparent 0.7px) 0 0 / 3px 5px,
-          linear-gradient(173deg, light-dark(#e1f4e8, #152d58), light-dark(#87c5c4, #10152f));
+        color: light-dark(#245871, #badaf8);
+        background: linear-gradient(176deg, light-dark(#edf7ff, #192f4c), light-dark(#cfe8f4, #142039));
         --whale-water-light: light-dark(#fff8d8, #78ddfc);
         --whale-water-deep: light-dark(#337c87, #5782ba);
         --whale-fish: light-dark(#428c94, #59b3de);
@@ -2735,9 +2741,11 @@ window.__ModuleLoader__.load({
         --whale-plankton: light-dark(#fffbdebb, #9deaffc0);
         --whale-food: light-dark(#9b6128, #ffe39c);
       }
-      .whale-guide {
-        position: fixed; inset: 0; width: min(22rem, 92vw); height: auto; max-height: 85dvh; margin: auto;
-        padding: 1rem; overflow: auto; cursor: auto; font-size: 0.9rem;
+      .wd-dialog.whale-guide {
+        width: min(31rem, calc(100vw - 1.5rem));
+        max-height: min(44rem, calc(100dvh - 2rem));
+        inset: 0;
+        margin: auto;
       }
       [data-whale-species="clownfish"] {
         --creature-body: light-dark(#ea8b50, #dc5473);
@@ -2772,28 +2780,51 @@ window.__ModuleLoader__.load({
         --whale-species-detail: light-dark(#fff1bb, #ffcfab);
       }
 
-      .whale-encounter { position: absolute; z-index: 2; inset: auto auto 7% 5%; max-width: 82%; color-scheme: light dark; }
+      .whale-encounter { position: absolute; z-index: 2; inset: auto 8% 4% auto; max-width: 52%; }
       .whale-encounter button { background: transparent; border: 0; padding: 0; cursor: pointer; }
       .whale-encounter svg { display: block; width: 50px; height: 29px; }
       .whale-encounter span:not(:empty) { background: Canvas; color: CanvasText; border-radius: 0.3rem; padding: 0 0.3rem; }
-      .whale-guide article { border-top: 1px solid color-mix(in srgb, CanvasText 17%, transparent); padding-block: 0.45rem; }
       .whale-guide:not([open]) { display: none; }
-      .whale-guide::backdrop { background: #071a334d; }
-      .whale-guide header { display: flex; align-items: center; justify-content: space-between; }
-      .whale-guide button, .whale-guide-open {
-        border-radius: 0.5rem; padding: 0.2rem 0.55rem; font-size: 0.8rem;
-        color: inherit; background: color-mix(in srgb, currentColor 9%, transparent); cursor: pointer;
+      .whale-guide::backdrop { background: light-dark(#10182b38, #05081188); }
+      .whale-guide article {
+        display: grid; align-items: center; grid-template-columns: 7rem minmax(0, 1fr);
+        gap: 1rem; padding-block: 1rem;
       }
-      .whale-guide-open { display: block; margin: 0.25rem 0 0 auto; }
-      .whale-guide svg { display: block; width: 100%; max-height: 30dvh; }
+      .whale-guide article + article { border-top: 1px solid var(--wd-line); }
+      .whale-guide article strong { font-size: 0.9rem; margin-inline-end: 0.5rem; }
+      .wd-dialog.whale-guide .wd-specimen {
+        display: grid; place-items: center; align-content: center; gap: 0.3rem;
+        min-width: 0; padding: 0.5rem 0; color: var(--wd-muted); font-size: 0.75rem;
+        background: var(--wd-tint); border-radius: 0.55rem;
+      }
+      .wd-dialog.whale-guide .wd-specimen:is(:hover, :focus-visible) {
+        background: color-mix(in srgb, var(--wd-blue) 13%, transparent); color: var(--wd-blue);
+      }
+      .whale-guide .wd-specimen svg { display: block; width: 82%; height: 4rem; overflow: visible; }
+      .whale-guide .wd-undiscovered {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+        gap: 0.25rem 1.25rem; margin: 0.5rem 0 0; padding: 0; list-style: none;
+      }
+      .whale-guide .wd-undiscovered li {
+        display: flex; align-items: center; gap: 0.5rem; min-height: 2.25rem;
+      }
+      .whale-guide .wd-undiscovered small { margin-inline-start: auto; }
+      .whale-guide .wd-undiscovered svg {
+        width: 2.5rem; height: 1.65rem; opacity: 0.23;
+      }
+      .whale-guide .wd-undiscovered svg :is(path, circle, ellipse) { fill: currentColor; stroke: currentColor; }
+      .whale-guide .wd-undiscovered svg [fill="none"] { fill: none; }
       .whale-guide .whale-lights { fill: light-dark(transparent, #defeff); }
       .whale-guide [data-whale-fish] { filter: drop-shadow(0 0 1px light-dark(transparent, #68edff)); }
-      .whale-guide p { margin: 0.6rem 0; line-height: 1.55; }
+      @media (max-width: 26rem) {
+        .whale-guide article { grid-template-columns: 5rem minmax(0, 1fr); gap: 0.75rem; }
+        .whale-guide .wd-specimen svg { height: 3rem; }
+      }
       @media (prefers-reduced-motion: no-preference) {
-        .whale-guide[open] [data-whale-fish] { animation: whale-swim 3s ease-in-out infinite; }
-        .whale-guide[open] [data-whale-tail] { transform-origin: -9px 0; animation: whale-wag 0.45s ease-in-out infinite alternate; }
+        .whale-guide[open] article [data-whale-fish] { animation: whale-swim 3s ease-in-out infinite; }
+        .whale-guide[open] article [data-whale-tail] { transform-origin: -9px 0; animation: whale-wag 0.45s ease-in-out infinite alternate; }
         .whale-encounter [data-whale-species] { animation: whale-swim 3s ease-in-out infinite; }
-        .whale-guide[open] [data-whale-species]:not([data-whale-species=shoal]) { animation: whale-swim 4s ease-in-out infinite; }
+        .whale-guide[open] article [data-whale-species]:not([data-whale-species=shoal]) { animation: whale-swim 4s ease-in-out infinite; }
         @keyframes whale-swim { 50% { transform: translate(2px, -1px) rotate(-4deg); } }
         @keyframes whale-wag { from { transform: rotate(-20deg); } to { transform: rotate(20deg); } }
       }
@@ -3038,8 +3069,6 @@ window.__ModuleLoader__.load({
         // Pointer feeding should leave the native composer and its selection in place.
         onMouseDown: (/** @type {MouseEvent} */ event) => { if (event.button === 0) event.preventDefault(); },
       }, createElement('svg', { 'aria-hidden': 'true', focusable: 'false' },
-        createElement('path', { d: 'M0 0H46L106 110H88Z M58 0H76L132 105H122Z', fill: 'var(--whale-water-light)', opacity: 0.24 }),
-        createElement('rect', { y: '89%', width: '100%', height: '11%', fill: 'var(--whale-water-deep)', opacity: 0.16 }),
         createElement('g', { fill: 'var(--whale-plankton)' },
           createElement('circle', { cx: '12%', cy: '30%', r: 1.8 }),
           createElement('circle', { cx: '27%', cy: '82%', r: 1.2 }),
@@ -3236,11 +3265,11 @@ window.__ModuleLoader__.load({
     function playCreature(art, id) {
       if (!art || document.hidden) return;
       const entry = speciesCatalog[id];
-      const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       const frames = 'reaction' in entry && entry.reaction ? entry.reaction.map(transform => ({ transform })) : ('motion' in entry ? entry.motion : []);
       art.getAnimations().forEach(animation => animation.cancel());
-      art.animate(reduced ? [{ opacity: 0.55 }, { opacity: 1 }] : frames,
-        { duration: reduced ? 250 : entry.duration, easing: 'ease-in-out' });
+      art.animate(frames,
+        { duration: entry.duration, easing: 'ease-in-out' });
     }
 
     /** @param {string} encounter */
@@ -3285,6 +3314,7 @@ window.__ModuleLoader__.load({
     /** @param {{ sessionId: string, events: Events, active: boolean, growth: ReturnType<typeof createGrowthStore> }} props */
     function FishGuide({ sessionId, events, active, growth }) {
       const dialog = useRef(/** @type {HTMLDialogElement | null} */ (null));
+      const [open, setOpen] = useState(() => false);
       const [records, setRecords] = useState(() => /** @type {Map<SpeciesId, Sighting | undefined> | null | 'loading'} */ ('loading'));
       const turn = useSyncExternalStore(listener => events.subscribe(listener), () => active ? currentEncounter(events) : null);
       useEffect(() => {
@@ -3303,7 +3333,7 @@ window.__ModuleLoader__.load({
             if (!disposed && request === current) setRecords(null);
           }
         }
-        const refresh = () => { void reload(); };
+        const refresh = () => { if (!disposed) void reload(); };
         const unsubscribe = growth.subscribeSpecies(refresh);
         window.addEventListener('focus', refresh);
         if (turn !== null) void growth.recordSighting(JSON.stringify([sessionId, turn]), 'shoal').then(refresh, refresh);
@@ -3314,34 +3344,54 @@ window.__ModuleLoader__.load({
           window.removeEventListener('focus', refresh);
         };
       }, [sessionId, turn, growth]);
-      const discovered = records instanceof Map ? records.size : 0;
+      const count = records instanceof Map ? records.size + '/' + speciesIds.length : records === null ? '—' : '…';
+      const contents = useMemo(() => {
+        if (!open) return null;
+        if (!(records instanceof Map)) {
+          return createElement('p', { role: 'status' }, records === null ? '图鉴存储暂时不可用。' : '正在读取图鉴…');
+        }
+        const unseen = speciesIds.filter(id => !records.get(id));
+        return createElement('div', null,
+          ...speciesIds.map(id => {
+            const sighting = records.get(id);
+            if (!sighting) return null;
+            const { name, rarity, fact } = speciesCatalog[id];
+            return createElement('article', { key: id, 'data-whale-guide-entry': id },
+              createElement('button', {
+                className: 'wd-specimen', type: 'button', 'aria-label': '逗逗' + name,
+                /** @param {{ currentTarget: HTMLButtonElement }} event */
+                onClick: event => playCreature(event.currentTarget.querySelector('svg'), id),
+              }, guideArt(id, false), '逗逗它'),
+              createElement('div', null,
+                createElement('strong', null, name), createElement('small', null, rarity),
+                createElement('p', null, fact),
+                createElement('small', null, '首次发现 ' + sighting.firstSeen + ' · 发现次数 ' + sighting.count)));
+          }),
+          unseen.length === 0 ? null : createElement('section', { className: 'wd-section' },
+            createElement('strong', null, '尚未发现'),
+            createElement('p', null, records.size === 0
+              ? '发送消息后就能遇见海蓝鱼。等待时，点击海面出现的访客，收进图鉴。'
+              : '等待时，点击海面出现的访客，收进图鉴。'),
+            createElement('ul', { className: 'wd-undiscovered' }, ...unseen.map(id =>
+              createElement('li', { key: id, 'data-whale-guide-entry': id },
+                guideArt(id, true), speciesCatalog[id].name, createElement('small', null, speciesCatalog[id].rarity))))));
+      }, [open, records]);
       return createElement('div', null,
         createElement('button', {
-          type: 'button', className: 'whale-guide-open', 'aria-haspopup': 'dialog',
-          onClick: () => dialog.current?.showModal(),
-        }, '生物图鉴 ' + discovered + '/' + speciesIds.length),
-        createElement('dialog', { ref: dialog, className: 'whale-guide', 'aria-label': '生物图鉴' },
+          type: 'button', className: 'wd-collection', 'aria-haspopup': 'dialog',
+          onClick: () => { setOpen(true); dialog.current?.showModal(); },
+        }, icon('book'), '生物图鉴', createElement('small', null, count)),
+        createElement('dialog', {
+          ref: dialog, className: 'wd-dialog whale-guide', 'aria-label': '生物图鉴',
+          onClose: () => { if (!dialog.current?.open) setOpen(false); },
+          onKeyDown: (/** @type {KeyboardEvent} */ event) => { if (event.key === 'Escape') event.stopPropagation(); },
+        },
           createElement('header', null, createElement('strong', null, '生物图鉴'),
-            createElement('button', { type: 'button', onClick: () => dialog.current?.close() }, '关闭图鉴')),
-          records === null ? createElement('p', null, '图鉴存储暂时不可用。') : null,
-          records === 'loading' ? createElement('p', null, '正在读取图鉴…') : null,
-          ...speciesIds.map(id => {
-            const { name, rarity, fact } = speciesCatalog[id];
-            const sighting = records instanceof Map ? records.get(id) : undefined;
-            return createElement('article', { key: id, 'data-whale-guide-entry': id },
-              createElement('header', null, createElement('strong', null, name + ' · ' + rarity)),
-              sighting ? guideArt(id, false) : null,
-              sighting ? createElement('button', {
-                type: 'button',
-                /** @param {MouseEvent} event */
-                onClick: event => {
-                  const element = /** @type {HTMLElement} */ (event.currentTarget);
-                  playCreature(element.closest('article')?.querySelector('svg'), id);
-                },
-              }, '逗逗' + name) : null,
-              createElement('p', null, sighting ? fact : '尚未发现'),
-              sighting ? createElement('p', null, '首次发现 ' + sighting.firstSeen + ' · 发现次数 ' + sighting.count) : null);
-          })));
+            createElement('small', null, count),
+            createElement('button', {
+              type: 'button', 'aria-label': '关闭图鉴', onClick: () => dialog.current?.close(),
+            }, icon('close'))),
+          contents));
     }
 
     const lastLetterStatus = { accepted: 'DSH 已接收', queued: '仍在排队', claimed: '已领取' };
@@ -3459,13 +3509,7 @@ window.__ModuleLoader__.load({
       return createElement('details', {
         'data-whale-envelope': true, style: { marginBlock: '0.35rem' },
         onToggle: (/** @type {{ currentTarget: HTMLDetailsElement }} */ event) => setOpen(event.currentTarget.open),
-      }, createElement('summary', { style: { cursor: 'pointer' } },
-        createElement('span', {
-          style: {
-            display: 'inline-block', padding: '0.1rem 0.45rem', borderRadius: '0.3rem',
-            background: '#f5cb5c', color: '#382b07', fontWeight: 600,
-          },
-        }, createElement('span', { 'aria-hidden': 'true' }, '✉ '), '黄信封')),
+      }, createElement('summary', null, icon('mail'), '黄信封', icon('chevron')),
       !open ? null : letter.evidenceAvailable
         ? createElement(EnvelopeContents, { letter, batch, observeContext })
         : createElement('p', null, '当前无法从 DSH 核对上下文证据。'));
@@ -3498,17 +3542,16 @@ window.__ModuleLoader__.load({
     function queueButton(label, onClick, disabled = false) {
       return createElement('button', {
         type: 'button', onClick, disabled,
-        style: { color: 'inherit', padding: '0.1rem 0.45rem', borderRadius: '0.35rem',
-          border: '1px solid color-mix(in srgb, currentColor 25%, transparent)', opacity: disabled ? 0.55 : 1 },
+        className: label === '撤回' ? 'wd-danger' : label === '保存编辑' || label === '确认合并' ? 'wd-primary' : undefined,
       }, label);
     }
 
-    /** @param {Letter} letter @param {number} now @param {ObserveContext} observeContext @param {{ expanded?: boolean, stamp?: boolean, actions?: unknown, batch?: Letter[] }} [options] */
-    function renderLetter(letter, now, observeContext, { expanded = false, stamp = true, actions = null, batch = [letter] } = {}) {
+    /** @param {Letter} letter @param {ObserveContext} observeContext @param {{ expanded?: boolean, actions?: unknown, batch?: Letter[] }} [options] */
+    function renderLetter(letter, observeContext, { expanded = false, actions = null, batch = [letter] } = {}) {
       const { id, target, text, status, lastStatus, returned, admission, postmark, responseConfirmed, observedAt, waitMs, requestId, deliveredSteering } = letter;
       const active = status === 'queued' || status === 'claimed';
       const wait = waitMs !== undefined ? `入队至写入 ${waitMs} ms`
-        : active && observedAt !== undefined ? `距本页首次观察约 ${Math.floor(Math.max(0, now - observedAt) / 1000)} 秒` : '等待时间未知';
+        : active && observedAt !== undefined ? createElement(WaitingDuration, { since: observedAt, estimate: true }) : '等待时间未知';
       const destination = target === undefined ? undefined : target === 'next-step' ? '本轮下一步' : '下一轮';
       const written = postmark === undefined ? undefined : `已写入${stepLabel(postmark)}`;
       return createElement(expanded ? 'article' : 'li', {
@@ -3516,20 +3559,24 @@ window.__ModuleLoader__.load({
         'data-whale-open-letter': expanded ? id : undefined, 'data-whale-request': requestId,
         'data-whale-target': target, 'data-whale-status': status, 'data-whale-wait-ms': waitMs,
         'data-whale-returned': returned === undefined ? undefined : true,
-        style: { paddingBlock: '0.25rem' },
-      }, deliveredSteering ? createElement('div', null, '已送达插话') : text === '' ? null : createElement('div', {
-        title: text, style: expanded ? { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }
-          : { textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' },
-      }, text), createElement('div', null,
+      }, deliveredSteering ? createElement('div', { className: 'wd-steering' },
+        createElement('strong', null, '已送达插话'),
+        admission === undefined ? null : createElement('time', { className: 'wd-admission' }, clock(admission.time) + ' 入队'))
+        : text === '' ? null : !expanded && (text.length > 45 || text.includes('\n'))
+          ? createElement('details', { className: 'wd-text' },
+            createElement('summary', null, createElement('span', null, text), icon('chevron')),
+            createElement('div', null, text))
+          : createElement('div', { className: 'wd-message' }, text),
+      createElement('div', { className: 'wd-meta' },
         destination === undefined ? null : `${destination} · `,
-        written === undefined ? letterStatus[status] : stamp
-          ? createElement('strong', { 'data-whale-postmark': true }, `邮戳 · ${written}`) : written,
-        ` · ${wait}`,
+        written === undefined ? createElement('span', { className: 'wd-phase' }, letterStatus[status])
+          : createElement('strong', { 'data-whale-postmark': true, title: '送达邮戳' }, written),
+        ' · ', wait,
         returned === undefined ? null : ' · 曾退回队列',
         returned !== undefined && active && admission !== undefined
           ? ` · 首次入队 ${new Date(admission.time).toLocaleTimeString()}` : null,
         lastStatus === undefined ? null : ` · 最后确认：${lastLetterStatus[lastStatus]}`),
-      postmark === undefined ? null : createElement('div', null, responseConfirmed ? '该步模型服务已响应' : '该步模型回音待确认'),
+      postmark === undefined ? null : createElement('span', { className: 'wd-response' }, responseConfirmed ? '该步模型服务已响应' : '该步模型回音待确认'),
       deliveredSteering ? createElement(YellowEnvelope, { letter, batch, observeContext }) : null,
       actions);
     }
@@ -3539,7 +3586,7 @@ window.__ModuleLoader__.load({
       const selecting = controls.merge === undefined;
       const locked = controls.busy || controls.draft !== undefined || (!selecting && controls.merge?.outcome !== 'manual');
       return queue === undefined || controls.access !== 'ready' ? null : createElement('div', {
-        style: { display: 'flex', alignItems: 'baseline', gap: '0.35rem', flexWrap: 'wrap', marginBlock: '0.2rem' },
+        className: 'wd-queue-actions',
       }, selecting && queue.parts !== undefined ? createElement('label', {
         style: { display: 'inline-flex', alignItems: 'center', gap: '0.25rem' },
       }, createElement('input', {
@@ -3547,9 +3594,9 @@ window.__ModuleLoader__.load({
         onChange: () => management.toggleSelection(id),
       }), '选入整理') : null,
       queue.parts === undefined ? '含附件或其他非文本内容，已保留原条' : queueButton('编辑', () => management.edit(queue), locked),
-      queue.parts === undefined ? null : queueButton('撤回', () => management.change(queue, { kind: 'remove' }), locked),
       controls.reorder && queue.above !== undefined ? queueButton('上移', () => management.change(queue, { kind: 'move', direction: 'above' }), locked) : null,
-      controls.reorder && queue.below !== undefined ? queueButton('下移', () => management.change(queue, { kind: 'move', direction: 'below' }), locked) : null);
+      controls.reorder && queue.below !== undefined ? queueButton('下移', () => management.change(queue, { kind: 'move', direction: 'below' }), locked) : null,
+      queue.parts === undefined ? null : queueButton('撤回', () => management.change(queue, { kind: 'remove' }), locked));
     }
 
     /** @param {{ letters: Letter[], management: QueueManagement, controls: QueueManagementState }} props */
@@ -3653,97 +3700,364 @@ window.__ModuleLoader__.load({
           queueButton(applied ? '完成核对' : '放弃整理草稿', management.closeMerge, busy || draft !== undefined || merge.outcome === 'unknown')));
     }
 
-    /** @param {Mailbox & { selected?: Letter, closeLetter: () => void, detailId: string, management: QueueManagement, observeContext: ObserveContext }} props */
-    function LetterList({ letters, reconciling, queueRevision, partial, selected, closeLetter, detailId, management, observeContext }) {
-      const [open, setOpen] = useState(() => false);
-      const [now, setNow] = useState(() => performance.now());
+    /** @param {Mailbox & { selected?: Letter, detailId: string, management: QueueManagement, observeContext: ObserveContext }} props */
+    function LetterList({ letters, pendingOrder, reconciling, queueRevision, partial, selected, detailId, management, observeContext }) {
       const queueControls = useSyncExternalStore(management.subscribe, management.getSnapshot);
       const controls = queueRevision === undefined ? { ...queueControls, access: /** @type {const} */ ('checking') } : queueControls;
-      useEffect(() => open ? management.activate() : undefined, [open, management]);
-      const groups = groupLetters(letters);
+      useEffect(() => management.activate(), [management]);
+      const [limit, setLimit] = useState(() => 30);
+      const [pendingOnly, setPendingOnly] = useState(() => false);
+      // Pending items follow DSH's order. Reverse completed batches, never their contents.
+      const { pending, history } = useMemo(() => {
+        const order = new Map(pendingOrder.map((id, index) => [id, index]));
+        const pending = letters.filter(isPending).sort((a, b) =>
+          (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+        return { pending, history: groupLetters(letters.filter(letter => !isPending(letter))).reverse() };
+      }, [letters, pendingOrder]);
       /** @param {Letter} letter @param {Letter[]} batch */
-      const renderRow = (letter, batch) => renderLetter(letter, now, observeContext, { batch, stamp: open || letter.id !== selected?.id, actions: renderQueueActions(letter, management, controls) });
-      const ticking = selected?.status === 'queued' || selected?.status === 'claimed'
-        || (open && letters.some(({ status }) => status === 'queued' || status === 'claimed'));
-      useEffect(() => {
-        if (!ticking) return;
-        setNow(performance.now());
-        const timer = setInterval(() => setNow(performance.now()), 1000);
-        return () => clearInterval(timer);
-      }, [ticking]);
-      const selectedCount = letters.filter(letter => controls.selected.includes(letter.id) && letter.queue?.parts !== undefined).length;
+      const renderRow = (letter, batch) => renderLetter(letter, observeContext, {
+        batch, actions: renderQueueActions(letter, management, controls),
+      });
+      const editing = !!(controls.draft || controls.merge);
+      const wasEditing = useRef(editing);
+      const list = useRef(/** @type {HTMLElement | null} */ (null));
+      useLayoutEffect(() => {
+        if (editing && !wasEditing.current) list.current?.querySelector('textarea')?.focus();
+        wasEditing.current = editing;
+      }, [editing]);
+      const selectedIds = new Set(controls.selected);
+      const selectedCount = pending.filter(letter => selectedIds.has(letter.id) && letter.queue?.parts !== undefined).length;
       let availability;
-      if (letters.some(letter => letter.status === 'queued')) {
+      if (pending.some(letter => letter.status === 'queued')) {
         if (controls.access === 'checking') availability = '正在核对队列操作权限。';
-        else if (controls.access === 'unavailable' || !letters.some(letter => letter.queue)) {
+        else if (controls.access === 'unavailable' || !pending.some(letter => letter.queue)) {
           availability = '当前宿主或会话权限未提供可确认的队列操作。';
         } else if (!controls.reorder) availability = '当前宿主未提供调整顺序能力。';
       }
-      return createElement('div', null, selected === undefined ? null : createElement('section', {
-        id: detailId, className: 'whale-express-open-letter', 'aria-label': '瓶中信件',
-      }, createElement('button', {
-        type: 'button', className: 'whale-express-close-letter', 'aria-label': '关闭瓶中信件', onClick: closeLetter,
-      }, '×'), renderLetter(selected, now, observeContext, { expanded: true, stamp: !open, batch: groups.find(group => group.includes(selected)) })), createElement('details', {
-        'data-whale-letters': true, 'data-whale-reconciling': reconciling ? true : undefined, open,
-      }, createElement('summary', {
-        onClick(/** @type {{ preventDefault(): void }} */ event) {
-          event.preventDefault();
-          setOpen(!open);
-        },
-      }, `消息追踪与送达回执（${letters.length}）${reconciling ? ' · 正在核对会话记录' : ''}`),
-      partial ? createElement('div', null, '会话历史未全部加载，部分消息状态待核实。') : null,
-      availability ? createElement('p', { style: { marginBlock: '0.3rem' } }, availability) : null,
-      controls.notice ? createElement('div', { role: 'status' }, controls.notice) : null,
-      createElement(QueueEditor, { letters, management, controls }),
-      createElement(MergeEditor, { letters, management, controls }),
-      selectedCount > 0 ? queueButton('整理所选消息', management.startMerge,
-        selectedCount < 2 || controls.busy || controls.draft !== undefined || controls.access !== 'ready') : null,
-      createElement('ol', { style: { maxHeight: 'min(22rem, 38vh)', overflowY: 'auto', margin: '0.35rem 0', paddingInlineStart: '1.6rem' } },
-        ...groups.map(group => {
-          const [first] = group;
-          if (group.length === 1 || first.postmark === undefined) return renderRow(first, group);
-          const key = stepKey(first.postmark);
-          return createElement('li', {
-            key: `batch:${key}`, 'data-whale-batch': key, style: { paddingBlock: '0.25rem' },
-          }, createElement('strong', null, `同批回执 · ${stepLabel(first.postmark)} · ${group.length} 封`),
-          createElement('ol', { style: { paddingInlineStart: '1.2rem' } }, ...group.map(letter => renderRow(letter, group))));
-        }))));
+      if (selected !== undefined) return createElement('section', {
+        id: detailId, className: 'whaledock-open-letter', 'aria-label': '瓶中信件',
+      }, renderLetter(selected, observeContext, {
+        expanded: true, batch: history.find(group => group.includes(selected)),
+      }));
+      const empty = pendingOnly ? pending.length === 0 : letters.length === 0;
+      return createElement('section', { ref: list, 'data-whale-letters': true, 'data-whale-reconciling': reconciling || undefined },
+        reconciling ? createElement('div', { role: 'status' }, '正在核对会话记录…') : null,
+        partial ? createElement('div', null, '会话历史未全部加载，部分消息状态待核实。') : null,
+        availability ? createElement('p', null, availability) : null,
+        controls.notice ? createElement('div', { role: 'status' }, controls.notice) : null,
+        createElement(QueueEditor, { letters, management, controls }),
+        createElement(MergeEditor, { letters, management, controls }),
+        letters.length === 0 && !pendingOnly ? null : createElement('div', { className: 'wd-filters' },
+          createElement('button', { type: 'button', 'aria-pressed': !pendingOnly, onClick: () => setPendingOnly(false) }, '全部 ' + letters.length),
+          createElement('button', { type: 'button', 'aria-pressed': pendingOnly, onClick: () => setPendingOnly(true) }, '待处理 ' + pending.length),
+          selectedCount > 0 && !controls.merge ? queueButton('整理所选消息', management.startMerge,
+            selectedCount < 2 || controls.busy || controls.draft !== undefined || controls.access !== 'ready') : null),
+        empty && !reconciling ? createElement('div', { className: 'wd-empty' },
+          icon('mail'), pendingOnly ? '没有待处理的消息' : '从下方发送消息后，可以在这里查看投递进度。') : null,
+        createElement('ol', { className: 'wd-history' },
+          ...pending.map(letter => renderRow(letter, [letter])),
+          ...(pendingOnly ? [] : history.slice(0, limit)).map(group => {
+            const [first] = group;
+            if (group.length === 1 || first.postmark === undefined) return renderRow(first, group);
+            const key = stepKey(first.postmark);
+            return createElement('li', {
+              key: 'batch:' + key, 'data-whale-batch': key,
+            }, createElement('strong', null, '同批回执 · ' + stepLabel(first.postmark) + ' · ' + group.length + ' 封'),
+            createElement('ol', null, ...group.map(letter => renderRow(letter, group))));
+          })),
+        pendingOnly || history.length <= limit ? null : queueButton('加载更早的回执', () => setLimit(limit + 30)));
+    }
+
+    /** @param {Letter} letter */
+    function isPending({ status }) {
+      return status !== 'delivered' && status !== 'canceled';
     }
 
     // The DSH theme presenter sets color-scheme on the document. Keep colors
     // in CSS so a theme change leaves both the receipt and animations in place.
     const dockStyles = `
-      .whale-express-receipt-row {
+      :scope {
+        --wd-text: var(--dsw-alias-label-primary, CanvasText);
+        --wd-muted: var(--dsw-alias-label-secondary, light-dark(#596270, #b4bdcb));
+        --wd-bg: var(--dsw-specific-input-major, Canvas);
+        --wd-line: var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 12%, transparent));
+        --wd-hover: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 6%, transparent));
+        --wd-brand: var(--dsw-alias-state-business-primary, light-dark(#3868df, #86abff));
+        --wd-blue: color-mix(in srgb, var(--wd-brand) 86%, var(--wd-text));
+        --wd-tint: color-mix(in srgb, var(--wd-blue) 10%, transparent);
+        --wd-danger: light-dark(#b13730, #ff968b);
+        --wd-ease: cubic-bezier(.2,.76,.24,1);
         display: flex;
-        align-items: center;
-        gap: 0.65rem;
-      }
-      [data-whale-express] {
+        flex-direction: column-reverse;
+        container: whale-dock / inline-size;
+        width: min(var(--dsh-composer-card-max-width, 712px), 100% - 2 * var(--dsh-composer-side-clearance, 16px));
+        margin-inline: auto;
         min-width: 0;
-        font-size: 0.83rem;
-        overflow-wrap: anywhere;
-      }
-      .whale-express-time {
-        display: block;
-        font-size: 0.75rem;
+        color: var(--wd-text);
+        font: var(--dsw-font-xs-13, 13px/20px var(--dsw-font-family, sans-serif));
         font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
+        text-align: start;
       }
-      [data-whale-ocean] {
-        flex: 0 1 min(11.5rem, 44%);
-        min-width: min(5rem, 34%);
-        border-radius: 0.65rem;
+      :scope :where(*) { box-sizing: border-box; }
+      :scope [hidden] { display: none; }
+      button {
+        appearance: none; margin: 0; padding: 0; border: none; border-radius: 7px;
+        font: inherit; color: inherit; background: transparent; cursor: pointer;
+        transition: color 140ms, background-color 140ms, box-shadow 140ms;
+      }
+      button:disabled { opacity: .48; cursor: default; }
+      :is(button, summary, input, textarea, [tabindex]):focus-visible {
+        outline: 2px solid var(--wd-blue); outline-offset: -2px;
+      }
+      [data-wd-icon] { flex: none; }
+      [data-wd-icon=chevron] { width: 13px; height: 13px; transition: transform 180ms var(--wd-ease); }
+      .wd-bar, .wd-tools, .wd-bar button, .wd-inspector > header, .wd-filters, .wd-origin, .wd-queue-actions {
+        display: flex; align-items: center;
+      }
+      .wd-bar { min-height: 32px; padding: 1px 6px; color: var(--wd-muted); gap: 6px; }
+      .wd-bar button { flex: none; height: 30px; padding-inline: 8px; gap: 5px; justify-content: center; }
+      .wd-bar button:hover, .wd-inspector > header button:hover { color: var(--wd-text); background: var(--wd-hover); }
+      .wd-bar button:active { background: var(--dsw-alias-interactive-bg-active, var(--wd-tint)); transition-duration: 80ms; }
+      .wd-tools { flex: none; gap: 2px; margin-inline-start: auto; }
+      .wd-tools [aria-expanded=true], .wd-tool[aria-expanded=true]:hover { background: var(--wd-tint); color: var(--wd-blue); }
+      .wd-tool[data-wd-tool=settings] { position: relative; }
+      .wd-tool[data-wd-tool=settings]::before {
+        content: ''; position: absolute; left: -3px; height: 14px; width: 1px; background: var(--wd-line);
+      }
+      .wd-tool[data-wd-tool=urgent] { position: relative; }
+      :scope:has([data-has-draft]) [data-wd-tool=urgent]::after {
+        content: ''; position: absolute; top: 3px; right: 3px; width: 5px; height: 5px;
+        border-radius: 50%; background: var(--wd-blue);
+      }
+      .wd-brand { font-weight: 500; }
+      .wd-mark { color: var(--wd-brand); transition: transform 180ms var(--wd-ease); }
+      .wd-brand:hover .wd-mark { transform: translateY(-1px) rotate(-6deg); }
+      .wd-brand[aria-expanded=true] [data-wd-icon=chevron],
+      details[open] > summary [data-wd-icon=chevron] { transform: rotate(180deg); }
+      .wd-status { min-width: 0; overflow: hidden; font-weight: 500; }
+      .wd-status > [aria-hidden] { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      .wd-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+      .wd-status[data-tone=active], .wd-count { color: var(--wd-blue); }
+      .wd-prefix { color: var(--wd-muted); margin-right: 7px; font-weight: 400; }
+      .wd-prefix::after { content: ' ·'; }
+      @container whale-dock (max-width: 615px) { .wd-prefix { display: none; } }
+      .wd-status[data-tone=warn], [data-whale-outcome=failed] > strong { color: var(--wd-danger); }
+      .wd-count { min-width: 18px; padding: 0 4px; background: var(--wd-tint); border-radius: 6px; font-size: 12px; }
+      .whaledock-time { font-size: 12px; white-space: nowrap; margin-inline-start: 2px; }
+      @container whale-dock (max-width: 490px) {
+        .wd-tools { gap: 0; }
+        .wd-caption { display: none; }
+        .wd-bar { gap: 2px; padding-inline: 0; }
+        .wd-bar button { min-width: 32px; }
+      }
+      @container whale-dock (max-width: 335px) {
+        .wd-brand > span, .wd-brand [data-wd-icon], .whaledock-time { display: none; }
+        .wd-bar button { padding-inline: 4px; min-width: 28px; }
+      }
+      .wd-reveal { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 210ms var(--wd-ease), opacity 160ms; }
+      .wd-reveal[data-shown=true] { grid-template-rows: 1fr; opacity: 1; }
+      .wd-clip { min-width: 0; min-height: 0; overflow: clip; }
+      @container whale-dock (max-width: 240px) {
+        .wd-bar button { min-width: 24px; padding-inline: 2px; gap: 2px; }
+        .wd-bar .wd-mark { width: 18px; }
+        .wd-bar .wd-status { font-size: 12px; }
+        .wd-tool[data-wd-tool=settings]::before { display: none; }
+        .wd-inspector > header strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+      }
+      .wd-inspector {
+        display: flex; flex-direction: column; max-height: var(--wd-room, 380px);
+        min-width: 0; overflow: hidden;
+        border-radius: var(--dsw-radius-md, 12px); border: 1px solid var(--wd-line);
+        margin-bottom: 4px; background: var(--wd-bg); color: var(--wd-text);
+      }
+      .wd-inspector > header { flex: none; gap: 8px; padding: 6px 8px 2px 16px; min-height: 36px; }
+      .wd-inspector > header button { padding: 5px; display: inline-flex; color: var(--wd-muted); }
+      .wd-inspector > header button:last-child { margin-inline-start: auto; }
+      .wd-inspector > header button { flex: none; }
+      @container whale-dock (max-width: 240px) {
+        .wd-inspector > header { min-height: 28px; padding-block: 1px; }
+        .wd-inspector .wd-scroll { padding-inline: 6px; }
+        .wd-inspector .wd-filters { padding: 0 0 2px; }
+      }
+      .wd-scroll { min-height: 0; max-height: min(38dvh, 340px); overflow: auto; overscroll-behavior: contain; padding: 2px 16px 12px; }
+      .wd-scroll :where(p, ul, ol, dl, dd) { margin: 0; padding: 0; }
+      .wd-scroll :where(ul, ol) { list-style: none; }
+      .wd-scroll :where(strong), .wd-inspector > header strong { font-weight: 600; }
+      .wd-scroll :where(small) { color: var(--wd-muted); font-size: 12px; line-height: 18px; }
+      .wd-scroll > :not([hidden]) { animation: wd-in 160ms var(--wd-ease); }
+      @keyframes wd-in { from { opacity: .3; transform: translateY(3px); } }
+      .wd-settings:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 4px 12px; margin-inline: -6px; }
+      .wd-option, .wd-collection {
+        display: flex; width: 100%; align-items: center; gap: 8px; padding: 8px; text-align: start;
+      }
+      .wd-option:hover, .wd-collection:hover { background: var(--wd-hover); }
+      .wd-option small { display: block; }
+      .wd-collection small, .wd-option > span:last-child { margin-inline-start: auto; }
+      .wd-option > span:last-child {
+        width: 28px; height: 17px; flex: none; border-radius: 10px; padding: 2px;
+        background: color-mix(in srgb,var(--wd-muted) 36%,transparent); transition: background-color 160ms;
+      }
+      .wd-option > span:last-child::after {
+        content: ''; display: block; width: 13px; height: 13px; background: white; border-radius: 50%;
+        box-shadow: 0 1px 2px #0002; transition: transform 160ms var(--wd-ease);
+      }
+      .wd-option[aria-pressed=true] > span:last-child { background: var(--wd-blue); }
+      .wd-option[aria-pressed=true] > span:last-child::after { transform: translateX(11px); }
+      .wd-collection [data-wd-icon] { color: var(--wd-muted); }
+      @container whale-dock (max-width: 370px) {
+        .wd-settings:not([hidden]) { grid-template-columns: minmax(0,1fr); gap: 2px; }
+        .wd-option, .wd-collection { padding-block: 4px; }
+        .wd-option small { display: inline; margin-left: 8px; }
+      }
+      [data-whale-timing], .wd-meta, .wd-response, .wd-empty { color: var(--wd-muted); }
+      .wd-origin { gap: 4px 10px; flex-wrap: wrap; }
+      .wd-origin > span + span { margin-inline-start: auto; }
+      [data-whale-timing] > small { display: block; padding-top: 4px; }
+      [data-whale-timing] > p { padding-block: 8px; color: var(--wd-text); }
+      [data-whale-attempt] { padding: 8px 0; margin-top: 8px; border-top: 1px solid var(--wd-line); }
+      [data-whale-attempt] strong { color: var(--wd-text); }
+      [data-whale-attempt] dl { display: grid; grid-template-columns: 5.5em 1fr; gap: 6px; margin-top: 8px; }
+      [data-whale-attempt] dt { display: flex; align-items: baseline; gap: 6px; }
+      [data-whale-attempt] dt::before {
+        content: ''; width: 6px; height: 6px; border-radius: 50%; transform: translateY(-1px);
+        box-shadow: inset 0 0 0 1px currentColor;
+      }
+      [data-whale-attempt] dt:has(+ dd:not([data-whale-call=""],[data-whale-response=""],[data-whale-body=""]))::before {
+        color: var(--wd-blue); background: currentColor;
+      }
+      [data-whale-attempt] dd { color: var(--wd-text); }
+      :where([data-whale-urgent], [data-whale-letters], .whaledock-open-letter) button {
+        padding: 4px 9px; font-size: 12px; color: var(--wd-muted); background: var(--wd-hover);
+      }
+      :where([data-whale-urgent], [data-whale-letters]) button:enabled:hover {
+        color: var(--wd-blue); background: var(--wd-tint);
+      }
+      .wd-scroll .wd-danger:enabled:hover { color: var(--wd-danger); background: color-mix(in srgb, currentColor 9%, transparent); }
+      .wd-scroll .wd-primary:enabled { background: var(--wd-blue); color: light-dark(white, #0b1e3a); }
+      .wd-scroll .wd-primary:enabled:hover { background: color-mix(in srgb, var(--wd-blue) 90%, black); }
+      .wd-scroll textarea {
+        display: block; width: 100%; resize: vertical; max-height: 30dvh; padding: 8px 10px;
+        margin-block: 4px; font: inherit; color: inherit; border-radius: 8px;
+        border: 1px solid var(--wd-line); background: transparent;
+      }
+      .wd-scroll textarea:focus { outline: 2px solid var(--wd-blue); outline-offset: -1px; }
+      .wd-tasks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 8px; }
+      [data-whale-staging] { margin-bottom: 8px; }
+      [data-whale-staging-row] {
+        display: flex; align-items: center; flex-wrap: wrap; padding-block: 6px;
+        gap: 6px; color: var(--wd-muted);
+      }
+      [data-whale-staging-row] button { margin-inline-start: auto; }
+      [data-whale-staging] > button { margin: 4px 6px 4px 0; }
+      [data-whale-staging-urgent=written], [data-whale-staging-row=restored] { color: light-dark(#237356, #72d4b0); }
+      [data-whale-staging] textarea { background: var(--wd-hover); border-color: transparent; }
+      .wd-scroll [role=group] { color: var(--wd-muted); }
+      .wd-scroll [role=group] strong { color: var(--wd-text); }
+      .wd-scroll [role=group] button { margin-top: 4px; }
+      .wd-scroll [role=status]:not(:empty) { padding-block: 3px; }
+      .wd-caution { color: light-dark(#855512, #eab76b); display: flex; gap: 6px; align-items: center; }
+      .wd-empty { display: flex; align-items: center; gap: 8px; padding-block: 14px; }
+      .wd-queue-actions, .wd-filters { flex-wrap: wrap; gap: 4px; }
+      .wd-queue-actions { font-size: 12px; color: var(--wd-muted); padding-top: 6px; }
+      .wd-queue-actions .wd-danger { margin-inline-start: 6px; }
+      .wd-queue-actions label { cursor: pointer; margin-right: 6px; min-height: 28px; }
+      .wd-queue-actions input { accent-color: var(--wd-blue); margin: 0; }
+      .wd-filters { padding: 4px 0 6px; }
+      .wd-filters [aria-pressed=false] { background: none; }
+      .wd-filters [aria-pressed=true] { color: var(--wd-blue); background: var(--wd-tint); }
+      .wd-filters button:not([aria-pressed]) { margin-inline-start: auto; }
+      .wd-history > li { padding-block: 10px; border-top: 1px solid var(--wd-line); }
+      .wd-history > li:last-child { padding-bottom: 2px; }
+      [data-whale-batch] > ol { padding-left: 12px; border-left: 2px solid var(--wd-line); }
+      [data-whale-batch] [data-whale-letter] { margin-top: 8px; }
+      .wd-meta, .wd-response { font-size: 12px; line-height: 20px; display: inline; }
+      .wd-response::before { content: ' · '; }
+      .wd-history [data-whale-postmark] { color: light-dark(#237356, #72d4b0); font-weight: 500; }
+      [data-whale-status=queued] .wd-phase { color: var(--wd-blue); }
+      .wd-admission { color: var(--wd-muted); margin-inline-start: 8px; font-size: 12px; }
+      [data-whale-status=unknown] .wd-meta { color: var(--wd-danger); }
+      .wd-message, .wd-text > div { white-space: pre-wrap; }
+      .wd-text > div, .whaledock-open-letter .wd-message {
+        max-height: 9rem; overflow: auto; padding: 6px 8px; background: var(--wd-hover); border-radius: 6px; margin: 4px 0;
+      }
+      .wd-steering { display: flex; align-items: center; flex-wrap: wrap; }
+      .wd-scroll [data-whale-urgent] textarea { min-height: 56px; }
+      .wd-scroll [data-whale-urgent] [role=group] button:enabled:hover { color: var(--wd-danger); }
+      @container whale-dock (max-width: 490px) {
+        .wd-inspector > header { padding-left: 12px; }
+        .wd-scroll { padding-inline: 12px; }
+        .wd-scroll [data-whale-urgent] [role=group] strong { display: inline; margin-right: 8px; }
+        .wd-scroll [data-whale-urgent] [role=group] > div { display: inline; }
+      }
+      .wd-history summary, .whaledock-open-letter summary { cursor: pointer; border-radius: 4px; }
+      .wd-text summary { display: flex; gap: 6px; align-items: center; }
+      .wd-text summary > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      .wd-text summary:hover { color: var(--wd-blue); }
+      .wd-text[open] summary > span { display: none; }
+      .wd-text[open] summary::before { content: '收起全文'; color: var(--wd-muted); font-size: 12px; }
+      .wd-text[open] summary { min-height: 24px; }
+      [data-whale-envelope] > summary {
+        display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 3px 7px;
+        color: light-dark(#87590e, #ffd28a); background: light-dark(#fff4d8, #47391e);
+      }
+      [data-whale-envelope] > summary:hover { box-shadow: inset 0 0 0 1px currentColor; }
+      [data-whale-context-advanced] { margin-top: 6px; }
+      [data-whale-context-advanced] :is(dt, strong) { font-weight: 600; }
+      [data-whale-context-advanced] dd, [data-whale-envelope] li { margin-bottom: 6px; }
+      [data-whale-ocean-panel] { margin-bottom: 4px; }
+      .wd-sea {
+        display: flex; position: relative; height: 100%; isolation: isolate;
+        container: whale-sea / size;
         background:
-          radial-gradient(ellipse at 26% 0%, light-dark(#fff9e8, #3666b5), transparent 68%),
-          linear-gradient(155deg, light-dark(#e7f4e7, #132851), light-dark(#acd8cf, #10152f));
+          radial-gradient(ellipse at 12% 0%, light-dark(#fbf8eac7, #32507980), transparent 62%),
+          linear-gradient(118deg, transparent 10%, #ffffff0e 10% 14%, transparent 14% 16%, #ffffff12 16% 18%, transparent 18%);
       }
-      [data-whale-ocean]:not(:has([data-whale-bottle])) { flex-basis: min(7.5rem, 36%); }
-      .whale-express-bottles {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.15rem;
-        padding: 0 0.25rem 0.25rem;
-        max-height: 5.5rem;
-        overflow: auto;
+      .wd-sea:not(:has(.whale-ocean, [data-whale-bottle])) [data-whale-ocean] { flex: 1; justify-content: center; }
+      .wd-sea:not(:has(.whale-ocean, [data-whale-bottle])) .whaledock-ocean { position: static; margin-inline-start: -12px; }
+      .wd-sea:not(:has(.whale-ocean, [data-whale-bottle])) .whaledock-shell { left: 8px; }
+      .wd-sea:not(:has(.whale-ocean, [data-whale-bottle])) .whaledock-pet { inset: 6% 0 8%; width: min(44%, 240px); margin-inline: auto; }
+      .wd-reef {
+        position: absolute; right: 0; bottom: 0; height: min(90%, 140px); max-width: 28%;
+        color: light-dark(#528ba2, #739aba); pointer-events: none; opacity: .6;
+      }
+      .wd-sea::before, .wd-sea::after {
+        content: ''; pointer-events: none; position: absolute; bottom: -24%;
+        width: 82%; height: 42%; background: var(--whale-water-deep); opacity: .13; border-radius: 50%;
+      }
+      .wd-sea::before { left: -11%; transform: rotate(3deg); }
+      .wd-sea::after { right: -9%; transform: rotate(-3deg); }
+      [data-whale-ocean-panel] [role=separator] { opacity: .55; transition: opacity 150ms; }
+      [data-whale-ocean-panel] [role=separator]:is(:hover,:focus-visible,:active) { opacity: 1; }
+      [data-whale-ocean] { display: flex; align-items: center; height: 100%; min-width: 0; }
+      [data-whale-ocean] .whaledock-ocean {
+        min-height: 0; aspect-ratio: auto; width: clamp(90px, 173cqh, min(46cqw, 270px));
+        height: 100%; margin-inline: 6px;
+      }
+      [data-whale-ocean] .whaledock-art { height: 100%; }
+      [data-whale-ocean] .whaledock-art > :is(path, rect) { display: none; }
+      [data-whale-ocean] .whaledock-shell { bottom: 6%; }
+      [data-whale-celebration] .whaledock-art { animation: wd-nod 650ms ease-in-out 2; }
+      @keyframes wd-nod { 50% { transform: translateY(-3px) rotate(-5deg); } }
+      .whale-ocean { background: transparent; align-self: stretch; min-width: 24%; flex: 1; position: relative; overflow: hidden; touch-action: manipulation; }
+      .whale-ocean > span { opacity: 0; transition: opacity 150ms; }
+      .whale-ocean:is(:focus-visible,:hover) > span { opacity: 1; }
+      .whaledock-bottles {
+        display: flex; flex-wrap: wrap; gap: 2px; max-width: 28cqw; padding: 2px;
+        max-height: calc(100% - 12px); overflow-y: auto; overscroll-behavior: contain;
+        scrollbar-width: thin; scrollbar-color: color-mix(in srgb, currentColor 35%, transparent) transparent;
+      }
+      @container whale-sea (max-height: 60px) {
+        [data-whale-ocean] .whaledock-shell { bottom: 0; }
+        [data-whale-ocean] .whaledock-pop { left: auto; right: 0; }
+        [data-whale-ocean] .whaledock-art { width: calc(100% - 3rem); }
+        .whaledock-bottles { max-height: 100%; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        :scope *, :scope *::after {
+          animation: none !important; transition: none !important; scroll-behavior: auto;
+        }
+        .wd-brand:hover .wd-mark { transform: none; }
       }
       [data-whale-bottle] {
         display: grid;
@@ -3762,7 +4076,7 @@ window.__ModuleLoader__.load({
         background: light-dark(#fff8e4aa, #102446aa);
       }
       [data-whale-bottle]:focus-visible { outline: 2px solid currentColor; outline-offset: -1px; }
-      .whale-express-bottle {
+      .whaledock-bottle {
         position: relative;
         display: grid;
         place-items: center;
@@ -3771,9 +4085,9 @@ window.__ModuleLoader__.load({
         border: 1px solid currentColor;
         border-radius: 0.22rem 0.29rem 0.29rem 0.22rem;
         background: light-dark(#96d8d4, #39749d);
-        animation: whale-express-drift 2.6s ease-in-out infinite;
+        animation: whaledock-drift 2.6s ease-in-out infinite;
       }
-      .whale-express-bottle::before {
+      .whaledock-bottle::before {
         content: '';
         position: absolute;
         inset-inline-start: -0.28rem;
@@ -3783,67 +4097,98 @@ window.__ModuleLoader__.load({
         border-radius: 0.12rem;
         background: light-dark(#bc8255, #e6af69);
       }
-      .whale-express-bottle::after {
+      .whaledock-bottle::after {
         content: '';
         width: 0.43rem;
         height: 0.29rem;
         border-radius: 0.07rem;
         background: light-dark(#fff5db, #ffe49a);
       }
-      @keyframes whale-express-drift {
+      @keyframes whaledock-drift {
         0%, 100% { transform: translateY(1px) rotate(10deg); }
         50% { transform: translateY(-1px) rotate(-7deg); }
       }
-      .whale-express-open-letter {
-        margin-block: 0.3rem;
-        padding: 0.25rem 0.55rem;
-        border-radius: 0.45rem;
-        background: color-mix(in srgb, currentColor 7%, transparent);
+      :scope .wd-dialog {
+        --wd-gutter: clamp(0.75rem, 4vw, 1.25rem);
+        position: fixed; box-sizing: border-box; padding: 0 var(--wd-gutter) 1rem;
+        border: 1px solid var(--wd-line); border-radius: 0.85rem;
+        background: var(--wd-bg); color: var(--wd-text);
+        box-shadow: 0 10px 36px light-dark(#0a183219, #0005);
+        overflow: auto; overscroll-behavior: contain; scroll-padding-block: 3.75rem 1rem;
+        font-size: 0.8125rem; line-height: 1.6; font-variant-numeric: tabular-nums;
+        text-align: start; white-space: normal; cursor: auto;
       }
-      .whale-express-close-letter { float: inline-end; margin-inline-start: 0.4rem; }
-      .whale-express-growth-button,
-      .whale-express-wardrobe button {
-        border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
-        border-radius: 0.4rem;
-        padding: 0.15rem 0.45rem;
-        background: color-mix(in srgb, currentColor 7%, transparent);
-        color: inherit;
-        cursor: pointer;
+      :scope .wd-dialog > header {
+        display: flex; align-items: center; gap: 0.625rem; min-height: 3.25rem;
+        position: sticky; top: 0; z-index: 1; background: var(--wd-bg);
+        border-bottom: 1px solid var(--wd-line); font-size: 1rem;
       }
-      .whale-express-growth-button { margin-inline-end: 0.4rem; }
-      .whale-express-wardrobe {
-        position: fixed;
-        inset: 8dvh 0 auto;
-        margin: 0 auto;
-        padding: 1rem;
-        width: min(22rem, calc(100% - 2rem));
-        max-height: 68dvh;
-        overflow: auto;
-        border: 1px solid light-dark(#7ba9a2, #547fab);
-        border-radius: 0.75rem;
-        color: light-dark(#203d46, #d7f8ff);
-        background: light-dark(#f1f8f2, #142749);
+      :scope .wd-dialog > header button {
+        display: grid; place-items: center; margin-inline-start: auto; padding: 0;
+        width: 1.875rem; height: 1.875rem; color: var(--wd-muted); border-radius: 0.4rem;
       }
-      .whale-express-wardrobe header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
-      .whale-express-wardrobe p { margin: 0.55rem 0; }
-      .whale-express-wardrobe ul { list-style: none; margin: 0.35rem 0; padding: 0; }
-      .whale-express-wardrobe li { display: flex; align-items: center; gap: 0.5rem; margin-block: 0.35rem; }
-      .whale-express-wardrobe button[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
-      .whale-express-wardrobe button:disabled { opacity: 0.65; cursor: default; }
-      .whale-express-archive {
-        margin-top: 0.75rem;
-        padding-top: 0.65rem;
-        border-top: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+      :scope .wd-dialog > header button:hover { color: var(--wd-text); background: var(--wd-hover); }
+      :scope .wd-dialog strong { font-weight: 600; }
+      :scope .wd-dialog p { margin: 0.35rem 0; }
+      :scope .wd-dialog :is(small, .wd-section > p) { color: var(--wd-muted); font-size: 0.75rem; }
+      :scope .wd-dialog .wd-section { padding-top: 0.85rem; }
+      :scope .wd-dialog :is(article, .wd-section) + .wd-section {
+        border-top: 1px solid var(--wd-line);
       }
-      .whale-express-archive-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.5rem 0; }
-      .whale-express-archive-preview {
-        margin: 0.65rem 0;
-        padding: 0.65rem;
-        border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
-        border-radius: 0.5rem;
+      .wd-dialog.whaledock-wardrobe {
+        inset: 5dvh 0 auto; margin: 0 auto; width: min(25rem, calc(100vw - 1.5rem));
+        max-height: min(70dvh, max(10rem, 100dvh - 11rem));
       }
-      .whale-express-archive p:empty { margin: 0; }
-      .whale-express-ocean {
+      .whaledock-wardrobe .wd-growth {
+        display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; padding-block: 1rem;
+      }
+      .whaledock-wardrobe .wd-growth .whaledock-ocean {
+        width: clamp(5rem, 28vw, 7.5rem); min-height: 0; height: auto; overflow: hidden;
+        background: var(--wd-tint); border-radius: 0.55rem;
+      }
+      .whaledock-wardrobe .wd-growth .whaledock-art { width: 100%; height: auto; margin: 0; }
+      .whaledock-wardrobe .wd-growth dl {
+        display: flex; flex: 1; justify-content: space-around; gap: 0.5rem; margin: 0;
+      }
+      .whaledock-wardrobe dt { font-size: 0.75rem; white-space: nowrap; color: var(--wd-muted); }
+      .whaledock-wardrobe .wd-growth dd { font-size: 1.125rem; line-height: 1.35; font-weight: 600; margin: 0; }
+      .whaledock-wardrobe ul { list-style: none; margin: 0.4rem 0 0.85rem; padding: 0; }
+      .whaledock-wardrobe .wd-outfits {
+        display: grid; gap: 0.4rem; grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .wd-dialog .wd-outfits button {
+        display: grid; gap: 0.1rem; width: 100%; height: 100%; padding: 0.4rem 0.2rem;
+        border: 1px solid var(--wd-line); border-radius: 0.5rem; text-align: center;
+      }
+      .wd-dialog .wd-outfits button[aria-pressed="false"]:enabled:hover { background: var(--wd-hover); }
+      .wd-dialog .wd-outfits button[aria-pressed="true"] {
+        background: var(--wd-tint); border-color: var(--wd-blue); color: var(--wd-blue);
+      }
+      .wd-dialog .wd-outfits button[aria-pressed="true"] small { color: inherit; }
+      .wd-dialog .wd-outfits button:disabled { color: var(--wd-muted); opacity: 1; cursor: default; }
+      .whaledock-wardrobe .wd-achievements li {
+        display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; line-height: 2;
+      }
+      .whaledock-wardrobe .wd-achievements small { text-align: end; }
+      .whaledock-archive-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+      .wd-dialog .whaledock-archive-actions button {
+        background: var(--wd-hover); color: var(--wd-text); padding: 0.35rem 0.625rem; border-radius: 0.4rem;
+      }
+      .wd-dialog .whaledock-archive-actions button:not(.wd-overwrite):enabled:hover { color: var(--wd-blue); background: var(--wd-tint); }
+      .wd-dialog .whaledock-archive-actions .wd-overwrite:enabled {
+        color: light-dark(#ad342b, #ffafa8); background: light-dark(#fff0ef, #532825);
+      }
+      .wd-dialog .whaledock-archive-actions .wd-overwrite:enabled:hover { background: light-dark(#ffdedc, #68342e); }
+      .whaledock-archive-preview { margin-top: 0.85rem; padding: 0.75rem; background: var(--wd-hover); border-radius: 0.5rem; }
+      .whaledock-archive-preview dl { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.75rem; margin: 0.5rem 0; }
+      .whaledock-archive-preview dd { margin: 0; }
+      .whaledock-archive-preview ul { margin-bottom: 0.4rem; }
+      :scope .whaledock-archive p:empty { margin: 0; }
+      @media (prefers-reduced-motion: no-preference) {
+        :scope .wd-dialog:is([open], :popover-open) { animation: whaledock-reveal 180ms cubic-bezier(.2,.8,.25,1); }
+        @keyframes whaledock-reveal { from { opacity: 0; transform: translateY(4px); } }
+      }
+      .whaledock-ocean {
         --whale-back-light: light-dark(#80adbf, #79b6f0);
         --whale-back: light-dark(#467ea3, #385eb5);
         --whale-shadow: light-dark(#325e83, #192c68);
@@ -3866,14 +4211,14 @@ window.__ModuleLoader__.load({
         min-height: 3rem;
         aspect-ratio: 120 / 58;
       }
-      .whale-express-art {
+      .whaledock-art {
         display: block;
         width: calc(100% - 1.25rem);
         height: auto;
         margin-left: 1.25rem;
         pointer-events: none;
       }
-      .whale-express-ocean button {
+      .whaledock-ocean button {
         position: absolute;
         min-width: 24px;
         min-height: 24px;
@@ -3883,33 +4228,37 @@ window.__ModuleLoader__.load({
         background: transparent;
         cursor: pointer;
       }
-      .whale-express-ocean button:focus-visible {
+      .whaledock-ocean button:focus-visible {
         outline: 2px solid var(--whale-bubble);
         outline-offset: -2px;
       }
-      .whale-express-ocean [aria-disabled="true"] { cursor: default; }
-      .whale-express-pet { inset: 3% 0 8% 1.5rem; }
-      .whale-express-pop {
+      .whaledock-ocean [aria-disabled="true"] { cursor: default; }
+      .whaledock-pet { inset: 3% 0 8% 1.5rem; }
+      .whaledock-pop {
         display: grid;
         place-items: center;
         inset: 0 auto auto 0;
         width: 1.5rem;
         height: 50%;
       }
-      [data-whale-mode="idle"] .whale-express-pop:not(:focus) { visibility: hidden; }
-      .whale-express-shell {
+      [data-whale-mode="idle"] .whaledock-pop:not(:focus) { visibility: hidden; }
+      .whaledock-shell {
         display: grid;
         place-items: center;
         inset: auto auto 0 0;
         width: 1.5rem;
         color: var(--whale-decoration-edge);
       }
-      .whale-express-shell[aria-disabled="true"] { opacity: 0.42; }
-      .whale-express-shell svg { width: 1.1rem; height: 1.1rem; }
-      .whale-express-art [data-whale-wearable] { display: none; }
-      .whale-express-art[data-whale-decoration="shell"] [data-whale-wearable="shell"],
-      .whale-express-art[data-whale-decoration="star"] [data-whale-wearable="star"] { display: inline; }
-      .whale-express-bubble {
+      .whaledock-shell[aria-disabled="true"] { opacity: 0.42; }
+      .whaledock-shell svg { width: 1.1rem; height: 1.1rem; }
+      .whaledock-ocean button:is(.whaledock-shell,.whaledock-pop) { border-radius: 50%; }
+      .whaledock-ocean button[aria-disabled=false]:hover > * { transform: scale(1.08); }
+      .whaledock-ocean button > * { transition: transform 150ms var(--wd-ease); }
+      .whaledock-ocean:has(.whaledock-pet:hover) .whaledock-art { filter: brightness(1.07); }
+      .whaledock-art [data-whale-wearable] { display: none; }
+      .whaledock-art[data-whale-decoration="shell"] [data-whale-wearable="shell"],
+      .whaledock-art[data-whale-decoration="star"] [data-whale-wearable="star"] { display: inline; }
+      .whaledock-pop .whaledock-bubble {
         display: block;
         width: 0.9rem;
         aspect-ratio: 1;
@@ -3919,7 +4268,7 @@ window.__ModuleLoader__.load({
           color-mix(in srgb, var(--whale-bubble) 20%, transparent);
         box-shadow: 0 0 5px color-mix(in srgb, var(--whale-bubble) 48%, transparent);
       }
-      .whale-express-feedback {
+      .whaledock-feedback {
         position: absolute;
         inset: auto 0.2rem 0.12rem auto;
         border-radius: 0.4rem;
@@ -3929,64 +4278,64 @@ window.__ModuleLoader__.load({
         line-height: 1.25;
         pointer-events: none;
       }
-      .whale-express-feedback:not(:empty) { padding: 0.12rem 0.24rem; }
-      .whale-express-art .bubble {
+      .whaledock-feedback:not(:empty) { padding: 0.12rem 0.24rem; }
+      .whaledock-art .bubble {
         filter: drop-shadow(0 0 2px light-dark(transparent, #84eeff));
       }
-      .whale-express-art .courier {
+      .whaledock-art .courier {
         filter: drop-shadow(0 0 4px light-dark(transparent, #4799eb99));
         transform-origin: 60px 29px;
-        animation: whale-express-patrol 4.5s ease-in-out infinite;
+        animation: whaledock-patrol 4.5s ease-in-out infinite;
       }
-      .whale-express-art .tail {
+      .whaledock-art .tail {
         transform-origin: 40px 32px;
-        animation: whale-express-tail 1.25s ease-in-out infinite;
+        animation: whaledock-tail 1.25s ease-in-out infinite;
       }
-      .whale-express-art .fin {
+      .whaledock-art .fin {
         transform-origin: 62px 33px;
-        animation: whale-express-fin 1.85s ease-in-out infinite;
+        animation: whaledock-fin 1.85s ease-in-out infinite;
       }
-      .whale-express-art .letter {
+      .whaledock-art .letter {
         filter: drop-shadow(0 0 3px light-dark(transparent, #ffc658bb));
         transform-origin: 88px 32px;
         transform: rotate(12deg);
       }
-      .whale-express-art .mouth { transform-origin: 86px 32px; }
+      .whaledock-art .mouth { transform-origin: 86px 32px; }
       [data-whale-ocean]:has([data-whale-bottle]):not([data-whale-action]) .letter { opacity: 0; }
       [data-whale-submit-motion="submitting"] .courier {
-        animation: whale-express-submit 500ms ease-out both;
+        animation: whaledock-submit 500ms ease-out both;
       }
       [data-whale-submit-motion="accepted"] .courier {
-        animation: whale-express-accept 1150ms ease-in-out both;
+        animation: whaledock-accept 1150ms ease-in-out both;
       }
-      .whale-express-ocean[data-whale-reaction="deliver"] .courier {
-        animation: whale-express-deliver var(--whale-action-duration) ease-in-out both;
+      .whaledock-ocean[data-whale-reaction="deliver"] .courier {
+        animation: whaledock-deliver var(--whale-action-duration) ease-in-out both;
       }
-      .whale-express-ocean[data-whale-reaction="notice"] .courier { animation: none; }
-      .whale-express-ocean[data-whale-reaction="idle"] .courier {
-        animation: whale-express-wave var(--whale-action-duration) ease-in-out both;
+      .whaledock-ocean[data-whale-reaction="notice"] .courier { animation: none; }
+      .whaledock-ocean[data-whale-reaction="idle"] .courier {
+        animation: whaledock-wave var(--whale-action-duration) ease-in-out both;
       }
-      .whale-express-ocean[data-whale-reaction="waiting"] .courier {
-        animation: whale-express-nod var(--whale-action-duration) ease-in-out both;
+      .whaledock-ocean[data-whale-reaction="waiting"] .courier {
+        animation: whaledock-nod var(--whale-action-duration) ease-in-out both;
       }
-      .whale-express-ocean[data-whale-reaction="delivering"] .fin {
-        animation: whale-express-guard var(--whale-action-duration) ease-in-out both;
+      .whaledock-ocean[data-whale-reaction="delivering"] .fin {
+        animation: whaledock-guard var(--whale-action-duration) ease-in-out both;
       }
-      .whale-express-ocean[data-whale-reaction="bubble"] .whale-express-bubble {
-        animation: whale-express-pop var(--whale-action-duration) ease-out both;
+      .whaledock-ocean[data-whale-reaction="bubble"] .whaledock-bubble {
+        animation: whaledock-pop var(--whale-action-duration) ease-out both;
       }
       [data-whale-bottle-motion="deliver"] { color: light-dark(#815024, #ffe4a2); }
-      [data-whale-bottle-motion="deliver"] .whale-express-bottle {
+      [data-whale-bottle-motion="deliver"] .whaledock-bottle {
         background: light-dark(#ffe29d, #754d31);
       }
       @media (prefers-reduced-motion: no-preference) {
         [data-whale-action="collect"] { --courier-duration: ${courierDuration.collect}ms; }
         [data-whale-action="deliver"] { --courier-duration: ${courierDuration.deliver}ms; }
         [data-whale-action="return"] { --courier-duration: ${courierDuration.return}ms; }
-        [data-whale-action-beat="0"] { --courier-motion: whale-express-motion-even; }
-        [data-whale-action-beat="1"] { --courier-motion: whale-express-motion-odd; }
+        [data-whale-action-beat="0"] { --courier-motion: whaledock-motion-even; }
+        [data-whale-action-beat="1"] { --courier-motion: whaledock-motion-odd; }
         [data-whale-action] :is(.courier, .tail, .fin, .mouth, .letter),
-        [data-whale-bottle-motion] .whale-express-bottle {
+        [data-whale-bottle-motion] .whaledock-bottle {
           --motion-start: none;
           --motion-mid: none;
           --motion-end: none;
@@ -4031,80 +4380,80 @@ window.__ModuleLoader__.load({
           --motion-end: translate(3px, 13px) rotate(22deg) scale(.64);
           --motion-opacity-end: 0;
         }
-        [data-whale-bottle-motion="collect"] .whale-express-bottle {
+        [data-whale-bottle-motion="collect"] .whaledock-bottle {
           --motion-mid: translateY(-4px) rotate(-18deg);
         }
-        [data-whale-bottle-motion="deliver"] .whale-express-bottle {
+        [data-whale-bottle-motion="deliver"] .whaledock-bottle {
           --motion-mid: translateY(-5px) rotate(-9deg) scale(1.14);
           --motion-end: translateY(-6px) scale(.88);
           --motion-opacity-end: 0;
         }
-        [data-whale-bottle-motion="return"] .whale-express-bottle {
+        [data-whale-bottle-motion="return"] .whaledock-bottle {
           --motion-start: translateY(-5px) rotate(-13deg);
           --motion-mid: translateY(2px) rotate(18deg);
         }
       }
       /* Alternate the animation names so a second action can restart on the same whale. */
-      @keyframes whale-express-motion-even {
+      @keyframes whaledock-motion-even {
         from { transform: var(--motion-start, none); opacity: var(--motion-opacity-start, 1); }
         48% { transform: var(--motion-mid, none); opacity: 1; }
         to { transform: var(--motion-end, none); opacity: var(--motion-opacity-end, 1); }
       }
-      @keyframes whale-express-motion-odd {
+      @keyframes whaledock-motion-odd {
         from { transform: var(--motion-start, none); opacity: var(--motion-opacity-start, 1); }
         48% { transform: var(--motion-mid, none); opacity: 1; }
         to { transform: var(--motion-end, none); opacity: var(--motion-opacity-end, 1); }
       }
-      @keyframes whale-express-patrol {
+      @keyframes whaledock-patrol {
         0%, 100% { transform: translate(-3px, 1px) rotate(-2deg); }
         50% { transform: translate(3px, -2px) rotate(2deg); }
       }
-      @keyframes whale-express-tail {
+      @keyframes whaledock-tail {
         0%, 100% { transform: rotate(-7deg); }
         50% { transform: rotate(11deg); }
       }
-      @keyframes whale-express-fin {
+      @keyframes whaledock-fin {
         0%, 100% { transform: rotate(5deg); }
         50% { transform: rotate(-15deg); }
       }
-      @keyframes whale-express-submit {
+      @keyframes whaledock-submit {
         from { transform: translate(-2px, 0); }
         to { transform: translate(4px, -1px) rotate(-5deg); }
       }
-      @keyframes whale-express-accept {
+      @keyframes whaledock-accept {
         0% { transform: translate(4px, -1px) rotate(-5deg); }
         35% { transform: translate(8px, -4px) rotate(-13deg); }
         65% { transform: translate(5px, 2px) rotate(8deg); }
         100% { transform: translate(0, 0); }
       }
-      @keyframes whale-express-deliver {
+      @keyframes whaledock-deliver {
         0%, 100% { transform: translateX(0); }
         55% { transform: translate(10px, -3px) rotate(-5deg); }
       }
-      @keyframes whale-express-wave {
+      @keyframes whaledock-wave {
         0%, 100% { transform: translateY(0); }
         40% { transform: translateY(-5px) rotate(-9deg); }
         70% { transform: translateY(-2px) rotate(5deg); }
       }
-      @keyframes whale-express-nod {
+      @keyframes whaledock-nod {
         0%, 100% { transform: rotate(0); }
         45% { transform: translateY(3px) rotate(10deg); }
       }
-      @keyframes whale-express-guard {
+      @keyframes whaledock-guard {
         0%, 100% { transform: rotate(0); }
         40%, 70% { transform: rotate(-36deg); }
       }
-      @keyframes whale-express-pop {
+      @keyframes whaledock-pop {
         0%, 100% { transform: scale(1); opacity: 1; }
         35%, 75% { transform: scale(1.55); opacity: 0; }
       }
       @media (prefers-reduced-motion: reduce) {
-        .whale-express-bottle,
-        .whale-express-ocean .whale-express-art .courier,
-        .whale-express-ocean .whale-express-art .tail,
-        .whale-express-ocean .whale-express-art .fin,
-        .whale-express-ocean .whale-express-pop .whale-express-bubble { animation: none; }
-        .whale-express-ocean[data-whale-reaction="bubble"] .whale-express-pop .whale-express-bubble { opacity: 0.25; }
+        .whaledock-bottle,
+        .whaledock-ocean .whaledock-art .courier,
+        .whaledock-ocean .whaledock-art .tail,
+        .whaledock-ocean .whaledock-art .fin,
+        .whaledock-ocean .whaledock-pop .whaledock-bubble { animation: none; }
+        .whaledock-ocean[data-whale-reaction="bubble"] .whaledock-pop .whaledock-bubble { opacity: 0.25; }
       }
     `;
 
@@ -4189,7 +4538,7 @@ window.__ModuleLoader__.load({
       // Preserve the SVG descendants and their animation timelines on receipt updates.
       const [art] = useState(() => ({ __html: drawCourier(id) }));
       return createElement('svg', {
-        className: 'whale-express-art',
+        className: 'whaledock-art',
         'data-whale-decoration': decoration,
         viewBox: '0 0 120 58',
         width: 120,
@@ -4217,7 +4566,7 @@ window.__ModuleLoader__.load({
           delete scene.dataset.whaleSubmitMotion;
           // A bottle that joins an active delivery uses the same document timeline as the whale.
           for (const animation of scene.getAnimations({ subtree: true })) {
-            if (animation instanceof CSSAnimation && animation.animationName.startsWith('whale-express-motion-')) {
+            if (animation instanceof CSSAnimation && animation.animationName.startsWith('whaledock-motion-')) {
               animation.startTime = action.startedAt;
             }
           }
@@ -4240,14 +4589,14 @@ window.__ModuleLoader__.load({
         ref: ocean, 'data-whale-ocean': true, 'data-whale-action': action?.kind, 'data-whale-action-step': action?.step,
         'data-whale-action-beat': action === undefined ? undefined : action.beat % 2,
       }, createElement(Ocean, { ...view, courierAction: action?.kind, decoration, canPickShell, onPickShell }),
-        bottles.length === 0 ? null : createElement('div', { className: 'whale-express-bottles' },
+        bottles.length === 0 ? null : createElement('div', { className: 'whaledock-bottles' },
           ...bottles.map(({ id, status, target, text }, index) => createElement('button', {
             key: id, type: 'button', 'data-whale-bottle': id, 'data-whale-status': status, 'data-whale-target': target,
             'data-whale-bottle-motion': actors.has(id) ? action?.kind : undefined,
             'aria-label': `${target === 'next-step' ? '本轮插话' : '下一轮'}漂流瓶 ${index + 1} · ${letterStatus[status]} · ${text.slice(0, 40)}`,
             'aria-expanded': selectedId === id, 'aria-controls': selectedId === id ? detailId : undefined,
             onClick: () => selectLetter(id),
-          }, createElement('span', { className: 'whale-express-bottle', 'aria-hidden': 'true' })))));
+          }, createElement('span', { className: 'whaledock-bottle', 'aria-hidden': 'true' })))));
     }
 
     const reactions = {
@@ -4310,19 +4659,19 @@ window.__ModuleLoader__.load({
       }
 
       return createElement('div', {
-        className: 'whale-express-ocean', 'data-whale-mode': mode, 'data-whale-reaction': action?.kind,
+        className: 'whaledock-ocean', 'data-whale-mode': mode, 'data-whale-reaction': action?.kind,
         style: { '--whale-action-duration': `${duration}ms` },
       }, createElement(Courier, { decoration }),
       createElement('button', {
-        ref: whaleButton, type: 'button', className: 'whale-express-pet', 'aria-label': '摸摸小鲸',
+        ref: whaleButton, type: 'button', className: 'whaledock-pet', 'aria-label': '摸摸小鲸',
         'aria-disabled': paused, onClick: () => play(mode),
       }), createElement('button', {
-        ref: bubbleButton, type: 'button', className: 'whale-express-pop', 'aria-label': '戳气泡',
+        ref: bubbleButton, type: 'button', className: 'whaledock-pop', 'aria-label': '戳气泡',
         tabIndex: mode === 'idle' ? -1 : 0, 'aria-disabled': paused || mode === 'idle',
         onClick: () => { if (mode !== 'idle') play('bubble'); },
-      }, createElement('span', { className: 'whale-express-bubble', 'aria-hidden': true })),
+      }, createElement('span', { className: 'whaledock-bubble', 'aria-hidden': true })),
       createElement('button', {
-        type: 'button', className: 'whale-express-shell', 'aria-label': '拾取贝壳',
+        type: 'button', className: 'whaledock-shell', 'aria-label': '拾取贝壳',
         'aria-disabled': !canPickShell,
         onMouseDown: (/** @type {MouseEvent} */ event) => { if (event.button === 0) event.preventDefault(); },
         onClick: () => { if (canPickShell) onPickShell(); },
@@ -4332,7 +4681,7 @@ window.__ModuleLoader__.load({
           fill: 'var(--whale-shell)', stroke: 'currentColor',
         }),
         createElement('path', { d: 'M0 5L-5-2M0 5V-4M0 5L5-2', fill: 'none', stroke: 'currentColor' }))),
-      createElement('span', { className: 'whale-express-feedback', 'aria-live': 'polite' },
+      createElement('span', { className: 'whaledock-feedback', 'aria-live': 'polite' },
         action?.priority === false ? reactions[action.kind] : null));
     }
 
@@ -4340,6 +4689,8 @@ window.__ModuleLoader__.load({
 
     /** @param {GrowthArchive} archive @param {boolean} backup */
     function downloadGrowthArchive(archive, backup) {
+      // A backup may have been saved locally before the name change.
+      if (backup) archive = validateGrowthArchive(archive);
       let file = new Blob([JSON.stringify(archive, null, 2) + '\n'], { type: growthArchiveMimeType });
       if (file.size > growthArchiveMaxBytes) file = compactGrowthArchive(archive);
       requireArchive(file.size <= growthArchiveMaxBytes, '当前存档超过 32 MB，无法生成可导入的文件。');
@@ -4347,7 +4698,7 @@ window.__ModuleLoader__.load({
       const url = URL.createObjectURL(file);
       const stamp = archive.savedAt.slice(0, 19).replaceAll(':', '-');
       link.href = url;
-      link.download = 'whale-express-' + (backup ? 'backup-' : '') + stamp + '.json';
+      link.download = 'whaledock-' + (backup ? 'backup-' : '') + stamp + '.json';
       document.body.append(link);
       try {
         link.click();
@@ -4361,14 +4712,16 @@ window.__ModuleLoader__.load({
     function GrowthArchivePreview({ archive }) {
       const { points, deliveries, shells, firstFollowUp } = archive.growth;
       const { equipped, unlocked } = archive.decorations;
-      return createElement('div', { className: 'whale-express-archive-preview', role: 'group', 'aria-label': '待导入的成长存档' },
+      return createElement('div', { className: 'whaledock-archive-preview', role: 'group', 'aria-label': '待导入的成长存档' },
         createElement('strong', null, '待导入的成长存档'),
         createElement('p', null, '格式版本 ' + archive.version + ' · 保存时间 ' + new Date(archive.savedAt).toLocaleString('zh-CN')),
         createElement('p', null, '成长值 ' + points + ' · 已送达 ' + deliveries + ' 封 · 贝壳 ' + shells + ' 枚'),
-        createElement('p', null, '已达成成就　' + (
-          firstFollowUp ? '第一封信、本轮续信' : deliveries > 0 ? '第一封信' : '暂无')),
-        createElement('p', null, '当前装饰　' + decorationNames[equipped]),
-        createElement('p', null, '已解锁装饰　' + (unlocked.map(decoration => decorationNames[decoration]).join('、') || '暂无')),
+        createElement('dl', null,
+          createElement('dt', null, '已达成成就'),
+          createElement('dd', null, firstFollowUp ? '第一封信、本轮续信' : deliveries > 0 ? '第一封信' : '暂无'),
+          createElement('dt', null, '当前装饰'), createElement('dd', null, decorationNames[equipped]),
+          createElement('dt', null, '已解锁装饰'),
+          createElement('dd', null, unlocked.map(decoration => decorationNames[decoration]).join('、') || '暂无')),
         createElement('strong', null, '物种发现'),
         archive.species.length === 0 ? createElement('p', null, '暂无发现')
           : createElement('ul', null, ...archive.species.map(({ id, firstSeen, count }) => createElement('li', { key: id },
@@ -4379,10 +4732,20 @@ window.__ModuleLoader__.load({
     /** @param {{ growth: ReturnType<typeof createGrowthStore>, ready: boolean, hasBackup: boolean }} props */
     function GrowthArchiveControls({ growth, ready, hasBackup }) {
       const input = useRef(/** @type {HTMLInputElement | null} */ (null));
+      const importButton = useRef(/** @type {HTMLButtonElement | null} */ (null));
+      const preview = useRef(/** @type {HTMLDivElement | null} */ (null));
       const occupied = useRef(false);
       const [busy, setBusy] = useState(() => false);
       const [archive, setArchive] = useState(() => /** @type {GrowthArchive | null} */ (null));
+      const reviewing = useRef(archive);
       const [notice, setNotice] = useState(() => '');
+
+      useLayoutEffect(() => {
+        if (busy || reviewing.current === archive) return;
+        reviewing.current = archive;
+        const target = archive ? preview.current : importButton.current;
+        if (target?.closest(':popover-open')) target.focus();
+      }, [archive, busy]);
 
       /** @param {() => Promise<void>} action @param {string} failure @param {string} [failureSuffix] */
       async function run(action, failure, failureSuffix = '') {
@@ -4437,20 +4800,20 @@ window.__ModuleLoader__.load({
         }, '无法保存导入结果，请检查站点存储后重试。', '现有进度已保留。');
       }
 
-      return createElement('div', { className: 'whale-express-archive' },
-        !canFingerprintRewards ? createElement('p', null, archiveSecureContextMessage) : null,
+      return createElement('div', { className: 'whaledock-archive wd-section' },
         createElement('strong', null, '本地成长存档'),
-        createElement('div', { className: 'whale-express-archive-actions' },
+        createElement('p', null, canFingerprintRewards ? '仅保存成长和图鉴进度，不含消息与草稿。' : archiveSecureContextMessage),
+        createElement('div', { className: 'whaledock-archive-actions' },
           createElement('button', { type: 'button', disabled: !canFingerprintRewards || !ready || busy, onClick: () => save(false) }, '导出成长存档'),
-          createElement('button', { type: 'button', disabled: !canFingerprintRewards || !ready || busy, onClick: () => input.current?.click() }, '导入成长存档'),
+          createElement('button', { type: 'button', ref: importButton, disabled: !canFingerprintRewards || !ready || busy, onClick: () => input.current?.click() }, '导入成长存档'),
           hasBackup ? createElement('button', { type: 'button', disabled: !canFingerprintRewards || busy, onClick: () => save(true) }, '下载覆盖前备份') : null,
           createElement('input', { ref: input, type: 'file', accept: '.json,application/json', hidden: true, onChange: selectFile })),
-        archive === null ? null : createElement('div', null,
+        createElement('p', { role: 'status', 'aria-atomic': 'true' }, busy ? '正在处理成长存档…' : notice || null),
+        archive === null ? null : createElement('div', { ref: preview, tabIndex: -1 },
           createElement(GrowthArchivePreview, { archive }),
-          createElement('div', { className: 'whale-express-archive-actions' },
+          createElement('div', { className: 'whaledock-archive-actions' },
             createElement('button', { type: 'button', disabled: busy, onClick: cancel }, '取消覆盖'),
-            createElement('button', { type: 'button', disabled: !ready || busy, onClick: confirm }, '确认覆盖'))),
-        createElement('p', { role: 'status', 'aria-atomic': 'true' }, busy ? '正在处理成长存档…' : notice || null));
+            createElement('button', { type: 'button', className: 'wd-overwrite', disabled: !ready || busy, onClick: confirm }, '确认覆盖'))));
     }
 
     /** @param {{ snapshot: GrowthSnapshot, growth: ReturnType<typeof createGrowthStore> }} props */
@@ -4464,50 +4827,88 @@ window.__ModuleLoader__.load({
         const unlockAt = decorationPoints[decoration];
         const unlocked = points >= unlockAt;
         const selected = decoration === equipped;
+        const description = selected ? '当前使用' : unlocked ? '已解锁' : `${unlockAt} 点解锁`;
         return createElement('li', { key: decoration },
           createElement('button', {
-            type: 'button', disabled: !ready || !unlocked, 'aria-pressed': selected,
+            type: 'button', disabled: !ready || !unlocked, 'aria-pressed': selected, 'aria-label': decorationNames[decoration],
+            'aria-description': description,
             onClick: () => { void growth.equip(decoration); },
-          }, decorationNames[decoration]),
-          selected ? '当前使用' : unlocked ? '已解锁' : `${unlockAt} 成长值解锁`);
+          }, decorationNames[decoration], createElement('small', null, description)));
       }
 
       return createElement('div', { 'data-whale-growth': status },
         createElement('button', {
-          type: 'button', className: 'whale-express-growth-button', 'aria-haspopup': 'dialog',
+          type: 'button', className: 'wd-collection', 'aria-haspopup': 'dialog',
           popoverTarget: panelId,
-        }, '成长与换装'),
-        createElement('span', { role: 'status', 'aria-atomic': 'true', 'data-whale-points': ready ? points : undefined },
-          ready ? `成长值 ${points}` : null),
+        }, icon('shell'), '成长与换装',
+          createElement('small', { role: 'status', 'aria-atomic': 'true', 'data-whale-points': ready ? points : undefined },
+            ready ? `${points} 点` : status === 'loading' ? '…' : '—')),
         createElement('section', {
-          id: panelId, popover: 'auto', className: 'whale-express-wardrobe', role: 'dialog', 'aria-label': '成长与换装',
+          id: panelId, popover: 'auto', className: 'wd-dialog whaledock-wardrobe', role: 'dialog', 'aria-label': '成长与换装',
+          onKeyDown: (/** @type {KeyboardEvent} */ event) => { if (event.key === 'Escape') event.stopPropagation(); },
+          onToggle: (/** @type {{ currentTarget: HTMLElement, newState: string }} */ event) => {
+            if (event.newState === 'open') event.currentTarget.querySelector('button')?.focus({ preventScroll: true });
+          },
         },
           createElement('header', null, createElement('strong', null, '成长与换装'),
-            createElement('button', { type: 'button', popoverTarget: panelId, popoverTargetAction: 'hide' }, '关闭成长与换装')),
-          ready ? createElement('div', null,
-            createElement('p', null, `成长值 ${points} · `,
-              createElement('span', { 'data-whale-deliveries': deliveries }, `已送达 ${deliveries} 封`), ' · ',
-              createElement('span', { 'data-whale-shells': shells }, `已拾取 ${shells} 枚贝壳`)),
-            createElement('p', null, shellAvailable ? '今天可以拾取 1 枚贝壳。' : '今天的贝壳已拾取。'),
-            createElement('strong', null, '成就'),
-            createElement('ul', null,
-              createElement('li', null, `第一封信 · ${deliveries > 0 ? '已达成' : '等待首次送达'}`),
-              createElement('li', null, `本轮续信 · ${firstFollowUp ? '已达成' : '等待送达同轮的后续步骤'}`)),
+            createElement('button', {
+              type: 'button', popoverTarget: panelId, popoverTargetAction: 'hide', 'aria-label': '关闭成长与换装',
+            }, icon('close'))),
+          ready ? createElement('div', { className: 'wd-section' },
+            createElement('div', { className: 'wd-growth' },
+              createElement('div', { className: 'whaledock-ocean' }, createElement(Courier, { decoration: equipped })),
+              createElement('dl', null,
+                createElement('div', null, createElement('dt', null, '成长值'), createElement('dd', null, points)),
+                createElement('div', null, createElement('dt', null, '已送达'), createElement('dd', { 'data-whale-deliveries': deliveries }, deliveries)),
+                createElement('div', null, createElement('dt', null, '贝壳'), createElement('dd', { 'data-whale-shells': shells }, shells)))),
             createElement('strong', null, '装饰'),
-            createElement('ul', null, option('none'), option('shell'), option('star')))
+            createElement('ul', { className: 'wd-outfits' }, option('none'), option('shell'), option('star')),
+            createElement('strong', null, '成就'),
+            createElement('ul', { className: 'wd-achievements' },
+              createElement('li', null, '第一封信', createElement('small', null, deliveries > 0 ? '已达成' : '等待首次送达')),
+              createElement('li', null, '本轮续信', createElement('small', null, firstFollowUp ? '已达成' : '等待送达同轮的后续步骤')),
+              createElement('li', null, '每日拾贝', createElement('small', null, shellAvailable ? '展开海洋，拾取今天的贝壳' : '今天已拾取'))))
             : createElement('p', { role: 'status' }, status === 'loading' ? '正在读取成长存档…' : '暂时无法保存成长，请检查站点存储权限。'),
           createElement(GrowthArchiveControls, { growth, ready, hasBackup })));
     }
 
-    /** @param {{ since: number }} props */
-    function WaitingDuration({ since }) {
-      const elapsed = () => Math.floor((performance.now() - since) / 1000);
-      const [seconds, setSeconds] = useState(elapsed);
-      useEffect(() => {
-        const timer = setInterval(() => setSeconds(elapsed()), 1000);
-        return () => clearInterval(timer);
-      }, [since]);
-      return createElement('time', { className: 'whale-express-time', dateTime: `PT${seconds}S` }, `已等待 ${seconds} 秒`);
+    // All visible waiting labels share one timer. A tick does not re-render
+    // editors, evidence, or message lists, even with hundreds of pending rows.
+    function createWaitClock() {
+      /** @type {Set<() => void>} */
+      const listeners = new Set();
+      let now = performance.now();
+      /** @type {number | undefined} */
+      let timer;
+      return {
+        getSnapshot: () => now,
+        /** @param {() => void} listener */
+        subscribe(listener) {
+          listeners.add(listener);
+          if (listeners.size === 1) {
+            now = performance.now();
+            timer = window.setInterval(() => {
+              now = performance.now();
+              for (const update of listeners) update();
+            }, 1000);
+          }
+          return () => {
+            listeners.delete(listener);
+            if (!listeners.size) window.clearInterval(timer);
+          };
+        },
+      };
+    }
+
+    const waitClock = createWaitClock();
+
+    /** @param {{ since: number, estimate?: boolean }} props */
+    function WaitingDuration({ since, estimate }) {
+      const now = useSyncExternalStore(waitClock.subscribe, waitClock.getSnapshot);
+      const seconds = Math.max(0, Math.floor((now - since) / 1000));
+      return createElement('time', {
+        className: estimate ? undefined : 'whaledock-time', dateTime: 'PT' + seconds + 'S',
+      }, (estimate ? '距本页首次观察约 ' : '已等待 ') + seconds + ' 秒');
     }
 
     /** @typedef {import('./dsh-contract').SessionBinding} SessionBinding */
@@ -4542,8 +4943,8 @@ window.__ModuleLoader__.load({
     }
 
     /** @param {string} sessionId */
-    const urgentStorageKey = sessionId => 'whale-express:urgent:' + sessionId;
-    const stagingSessionKey = 'whale-express:last-staged-session';
+    const urgentStorageKey = sessionId => storageNamespace + ':urgent:' + sessionId;
+    const stagingSessionKey = storageNamespace + ':last-staged-session';
 
     function lastStagedSession() {
       try { return sessionStorage.getItem(stagingSessionKey); } catch { return null; }
@@ -4908,8 +5309,8 @@ window.__ModuleLoader__.load({
       return JSON.stringify([mailbox.queueRevision, rows, running, foreground?.startSeq, stop?.startSeq, stop?.outcome]);
     }
 
-    /** @param {UrgentSession & { mailbox: Mailbox, letters: ReturnType<typeof observeLetters> }} props */
-    function UrgentDelivery({ sessionId, binding, taskHost, mailbox, letters, openSession }) {
+    /** @param {UrgentSession & { open: boolean, mailbox: Mailbox, letters: ReturnType<typeof observeLetters> }} props */
+    function UrgentDelivery({ open, sessionId, binding, taskHost, mailbox, letters, openSession }) {
       const { connection } = taskHost;
       const snapshot = useBoundSnapshot(binding.session);
       const events = useBoundSnapshot(binding.eventSource);
@@ -4925,7 +5326,6 @@ window.__ModuleLoader__.load({
       const [storageUnavailable, setStorageUnavailable] = useState(() => false);
       const [confirmNewDraft, setConfirmNewDraft] = useState(() => false);
       const pendingSession = lastStagedSession();
-      const [open, setOpen] = useState(() => draft !== undefined || pendingSession !== null);
       const [tasksOpened, setTasksOpened] = useState(() => open);
       const [now, setNow] = useState(() => Date.now());
       const [stageResult, setStageResult] = useState(() => /** @type {StagingResult | undefined} */ (undefined));
@@ -4981,6 +5381,14 @@ window.__ModuleLoader__.load({
         return stored;
       }
 
+      // Keep the task rows mounted after the first visit so pending stop requests
+      // stay locked when the user switches panels.
+      useLayoutEffect(() => {
+        if (!open || snapshot.subagent || snapshot.removed) return;
+        setTasksOpened(true);
+        if (!draftRef.current) save({ id: crypto.randomUUID(), text: '', oldIds: currentIds });
+      }, [open, currentIds, snapshot.subagent, snapshot.removed]);
+
       /** @param {StagingRequest} request */
       async function callStaging(request) {
         if (connection.state.getSnapshot() !== 'connected' || stagingBusyRef.current) return;
@@ -4992,7 +5400,7 @@ window.__ModuleLoader__.load({
           setStagingNote('');
         }
         try {
-          const reply = await connection.rpc.call('/whale-express-staging', 'staging', request, AbortSignal.timeout(9000));
+          const reply = await connection.rpc.call('/whaledock-staging', 'staging', request, AbortSignal.timeout(9000));
           if (!mounted.current || version !== stagingGeneration.current) return;
           if (!reply.ok) {
             if (mutation) setStagingNote('宿主操作结果待核实。重连后按原标识对账。');
@@ -5068,7 +5476,8 @@ window.__ModuleLoader__.load({
         }
       }, [mailbox.letters, draft?.id]);
 
-      if (snapshot.subagent || snapshot.removed) return null;
+      if (snapshot.subagent || snapshot.removed) return open ? createElement('p', { role: 'status' },
+        snapshot.removed ? '此会话已移除，无法紧急投递。' : '请在主会话中使用紧急投递。') : null;
 
       async function requestStop() {
         const current = draftRef.current;
@@ -5122,7 +5531,7 @@ window.__ModuleLoader__.load({
         // Record intent before invoking DSH. The saved draft id is also the native prompt request id.
         if (!save({ ...current, submission }, true)) return;
         try {
-          const result = await connection.rpc.call('/whale-express', 'queue', {
+          const result = await connection.rpc.call('/whaledock', 'queue', {
             kind: 'urgent', sessionId, text: current.text, requestId: current.id, mode: submission.mode,
             queueRevision: currentMailbox.queueRevision, turnStart: currentTurn?.startSeq ?? null,
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -5200,17 +5609,13 @@ window.__ModuleLoader__.load({
           } });
       }
 
+      // Once DSH takes custody of the draft its staging record supersedes
+      // the pre-stop queue review. Do not show a removal as a cancellation.
+      const stagedDraft = staged !== undefined && staged.id === draft?.id;
       const stagedRowLabel = { held: '已暂存', queued: '仍排队', claimed: '已领取', written: '已写入', unknown: '待人工核实', restored: '已恢复到原队列' };
-      return createElement('details', { 'data-whale-urgent': true, open },
-        createElement('summary', {
-          onClick(/** @type {{ preventDefault(): void }} */ event) {
-            event.preventDefault();
-            setOpen(!open);
-            setTasksOpened(true);
-            if (draftRef.current !== undefined) return;
-            save({ id: crypto.randomUUID(), text: '', oldIds: currentIds });
-          },
-        }, '紧急投递'),
+      return createElement('section', { 'data-whale-urgent': true, hidden: !open,
+        'data-has-draft': (stagedDraft ? !staged.complete
+          : (nonEmpty(draft?.text) && !draft?.submission?.postmark && !draft?.submission?.canceled) || stageLocked) || undefined },
         pendingSession !== null && pendingSession !== sessionId && staged === undefined
           ? createElement('button', { type: 'button', onClick: () => openSession(pendingSession) }, '打开原暂存会话') : null,
         staged === undefined ? null : createElement('div', { 'data-whale-staging': staged.phase },
@@ -5226,7 +5631,7 @@ window.__ModuleLoader__.load({
             item.canRestore ? createElement('button', { type: 'button', disabled: stagingBusy || connectionState !== 'connected',
               onClick: () => void callStaging({ kind: 'restore', sessionId, operationId: staged.id, messageId: item.id,
                 hostStartedAt: staged.hostStartedAt }) }, '恢复此封旧信') : null))),
-          createElement('button', { type: 'button', disabled: !staged.canSend || stagingBusy || connectionState !== 'connected',
+          staged.urgent === 'written' ? null : createElement('button', { type: 'button', className: 'wd-primary', disabled: !staged.canSend || stagingBusy || connectionState !== 'connected',
             onClick: () => void callStaging({ kind: 'send', sessionId, operationId: staged.id,
               hostStartedAt: staged.hostStartedAt }) }, '确认单独发送紧急信'),
           staged.complete && draft?.stagingStarted ? createElement('button', { type: 'button', onClick: () => {
@@ -5236,8 +5641,8 @@ window.__ModuleLoader__.load({
             setReviewed(null);
           } }, '新建紧急稿') : null),
         draft === undefined ? null : createElement('div', { style: { display: 'grid', gap: '0.4rem', paddingBlock: '0.35rem' } },
-          staged === undefined ? createElement('div', { role: 'status' }, '旧消息仍可能继续执行。停止前台任务不会暂存旧信。') : null,
-          createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 12rem), 1fr))', gap: '0.6rem' } },
+          staged === undefined ? createElement('div', { role: 'status', className: 'wd-caution' }, icon('info'), '停止前台任务不会暂存旧信，队列中的消息仍可能继续执行。') : null,
+          createElement('div', { className: 'wd-tasks' },
             taskSection('前台任务',
               createElement('div', { role: 'status', 'data-whale-urgent-foreground': true },
                 frontVisible === false ? '无权查看前台任务。' : foregroundLabel(stop, snapshot.running, ready && frontVisible === true, timedOut)),
@@ -5248,13 +5653,13 @@ window.__ModuleLoader__.load({
                 ? createElement('div', { role: 'status' }, '无权停止前台任务。') : null,
               frontVisible === true && frontStoppable === true && ready && snapshot.running && foreground === undefined
                 ? createElement('div', { role: 'status' }, '当前不可停止，正在核对前台轮次。') : null,
-              !stageLocked && frontVisible === true && frontStoppable === true && (stop === undefined || newerTurn) && draft.submission === undefined
+              !stageLocked && snapshot.running && frontVisible === true && frontStoppable === true && (stop === undefined || newerTurn) && draft.submission === undefined
                 ? createElement('button', { type: 'button', disabled: !ready || foreground === undefined, onClick: requestStop },
                   newerTurn ? '请求停止当前前台任务' : '请求停止前台任务') : null),
             tasksOpened ? createElement(BackgroundTasks, { host: taskHost, sessionId }) : null,
             tasksOpened ? createElement(ChildTasks, { host: taskHost, sessionId, binding }) : null),
-          createElement('label', null, '紧急稿', createElement('textarea', {
-            value: draft.text, rows: 3, readOnly: stageLocked || draft.submission !== undefined, style: { display: 'block', width: '100%', boxSizing: 'border-box', resize: 'vertical' },
+          stagedDraft ? null : createElement('label', null, '紧急稿', createElement('textarea', {
+            placeholder: '输入紧急指令，核对队列后再确认发送', value: draft.text, rows: 2, readOnly: stageLocked || draft.submission !== undefined, style: { display: 'block', width: '100%', boxSizing: 'border-box', resize: 'vertical' },
             onChange(/** @type {{ currentTarget: HTMLTextAreaElement }} */ event) {
               const current = draftRef.current;
               const text = event.currentTarget.value;
@@ -5269,32 +5674,32 @@ window.__ModuleLoader__.load({
             urgentDeliveryLabel(draft.submission, submittedLetter, mailbox.reconciling)) : null,
           storageUnavailable ? createElement('div', { role: 'status' }, '浏览器无法保存紧急稿，本页仍保留稿件。') : null,
           createElement('div', { style: { display: 'flex', gap: '0.4rem', flexWrap: 'wrap' } },
-          createElement('button', {
+          stagedDraft ? null : createElement('button', {
             type: 'button', disabled: !ready || reviewStamp === rejectedReview,
             onClick: () => { setReviewed(reviewStamp); setRejectedReview(null); setNeedsReview(false); },
           }, reviewText),
           stageEnabled && !stageLocked ? createElement('button', { type: 'button', disabled: !stageAvailable,
             onClick: isolateOldLetters }, '暂存旧信并请求停止') : null,
-          stageLocked ? createElement('button', { type: 'button', disabled: stagingBusy || connectionState !== 'connected',
+          stageLocked && !staged?.complete ? createElement('button', { type: 'button', disabled: stagingBusy || connectionState !== 'connected',
             onClick: () => void callStaging({ kind: 'status', sessionId }) }, '重新核对暂存状态') : null,
           stageLocked && staged === undefined ? createElement('div', { role: 'status' }, '暂存结果待核实。紧急稿已保留，可查看原队列。') : null,
           stagingNote ? createElement('div', { role: 'status' }, stagingNote) : null,
           !stageLocked && mayConvert && !asQueue && draft.submission === undefined ? createElement('button', {
             type: 'button', onClick: () => setAsQueue(true),
           }, '转为普通排队') : null),
-          reviewed === null ? null : createElement('div', null,
+          stagedDraft || reviewed === null ? null : createElement('div', null,
             createElement('div', null, mailbox.reconciling ? '正在核对 DSH 队列。' : '需要处理时，可使用 DSH 原生队列和聊天中的待投递插话。'),
             reviewRows.length === 0 && reviewCurrent && mailbox.queueRevision !== undefined
               ? createElement('div', null, '当前没有待处理旧信。') : null,
             createElement('ul', { style: { maxHeight: '9rem', overflowY: 'auto', marginBlock: '0.25rem' } },
               ...reviewRows.map(({ id, text, destination, status }) =>
                 createElement('li', { key: id, 'data-whale-urgent-old': true }, text, ' · ', destination, status)))),
-          (needsReview || (reviewed !== null && ready && !reviewCurrent)) && draft.submission === undefined
+          !stagedDraft && (needsReview || (reviewed !== null && ready && !reviewCurrent)) && draft.submission === undefined
             ? createElement('div', { role: 'status' }, '会话状态有变化，请重新核对旧消息队列。') : null,
           asQueue && draft.submission === undefined && mayConvert
             ? createElement('div', { role: 'status' }, '原任务可能继续运行。确认后，新信将进入 DSH 普通队列。') : null,
           !stageLocked && reviewed !== null && draft.submission === undefined ? createElement('div', { style: { display: 'flex', gap: '0.4rem', flexWrap: 'wrap' } },
-            createElement('button', { type: 'button', disabled: !maySend, onClick: submitUrgent },
+            createElement('button', { type: 'button', className: 'wd-primary', disabled: !maySend, onClick: submitUrgent },
               asQueue ? '确认转为普通排队' : '确认发送紧急信'),
             asQueue ? createElement('button', { type: 'button', onClick: () => setAsQueue(false) }, '继续等待') : null,
           ) : null,
@@ -5329,6 +5734,50 @@ window.__ModuleLoader__.load({
      * @property {Events} [events]
      */
 
+    const paths = {
+      timing: 'M9 2h6m-3 0v3m6.2 2.1 1.6-1.6M12 9v4l2.5 1.5M20 13a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z',
+      mail: 'M4.5 5h15A2.5 2.5 0 0 1 22 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 16.5v-9A2.5 2.5 0 0 1 4.5 5ZM3 7l8 6a1.8 1.8 0 0 0 2 0l8-6',
+      letters: 'M3 13h5l1.5 3h5l1.5-3h5M8 4h8a2 2 0 0 1 2 1.4l3 7.6v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5l3-7.6A2 2 0 0 1 8 4Z',
+      urgent: 'M13.6 2 4 13h7l-.6 9L20 11h-7l.6-9Z',
+      settings: 'M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm7 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z',
+      book: 'M12 6Q7 3 2.5 5v14q4.5-2 9.5 1 5-3 9.5-1V5Q17 3 12 6v14',
+      shell: 'M8 20 2.5 12Q1 8 5 7q1-4 4-3 3-3 6 0 3-1 4 3 4 1 2.5 5L16 20H8ZM9 5l2 11m4-11-2 11',
+      info: 'M12 11v5m0-9v.3M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+      close: 'm6 6 12 12M18 6 6 18',
+      chevron: 'm6 9 6 6 6-6',
+    };
+
+    /** @param {keyof typeof paths} name */
+    function icon(name) {
+      return createElement('svg', {
+        width: 16, height: 16, viewBox: '0 0 24 24', 'aria-hidden': true, focusable: false,
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'data-wd-icon': name,
+      }, createElement('path', { d: paths[name] }));
+    }
+
+    function whaleMark() {
+      return createElement('svg', { className: 'wd-mark', width: 24, height: 20, viewBox: '0 0 28 22', 'aria-hidden': true },
+        createElement('path', { fill: 'currentColor', d: 'M6 10Q1 10 .5 5q4-.4 6 2Q7 3 11 3q.1 5-3.4 6.7 1.6 4.8 5 3.3C13 6 24 5 26.5 12 28 17 23 20 17 20 10 20 6 16 6 10Z' }),
+        createElement('circle', { cx: 22.2, cy: 12.8, r: 1.1, fill: 'var(--wd-bg)' }),
+        createElement('path', { d: 'M18 5q0-3 2-3m-5 3-1-1', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' }));
+    }
+
+    const toolTitles = { letters: '消息追踪与送达回执', timing: '本次计时', urgent: '紧急投递', settings: 'WhaleDock 偏好' };
+    /** @typedef {keyof typeof toolTitles} DockTool */
+
+    /** @param {string} name @param {string} hint @param {boolean} enabled @param {() => void} toggle */
+    function preference(name, hint, enabled, toggle) {
+      return createElement('button', {
+        type: 'button', className: 'wd-option', 'aria-label': name, 'aria-pressed': enabled, onClick: toggle,
+      }, createElement('span', null, name, createElement('small', null, hint)), createElement('span', { 'aria-hidden': true }));
+    }
+
+    /** @param {ReceiptDockProps} props */
+    function SessionDock(props) {
+      return createElement(ReceiptDock, { ...props, key: props.sessionId });
+    }
+
     /** @param {ReceiptDockProps} props */
     function ReceiptDock({ receipts, letters, management, urgent, growth, sceneId, sessionId, events, preferences, ocean }) {
       const source = receipts ?? unavailable;
@@ -5339,11 +5788,13 @@ window.__ModuleLoader__.load({
       const mailbox = useSyncExternalStore(letterSource.subscribe, letterSource.getSnapshot);
       const statusRef = useRef(/** @type {HTMLDivElement | null} */ (null));
       const detailId = useId();
-      const [selection, setSelection] = useState(() => /** @type {{ source: typeof letterSource, id: string } | null} */ (null));
-      const selected = selection?.source === letterSource
-        ? mailbox?.letters.find(({ id }) => id === selection.id) : undefined;
-      const closeLetter = () => setSelection(null);
-      const showLetters = mailbox !== null && (mailbox.letters.length > 0 || mailbox.partial);
+      const [panel, setPanel] = useState(() => {
+        const draft = sessionId ? loadUrgentDraft(sessionId) : undefined;
+        return /** @type {DockTool | null} */ (urgent && (draft?.text || draft?.stop || draft?.stagingStarted || lastStagedSession()) ? 'urgent' : null);
+      });
+      const [selectedId, select] = useState(() => /** @type {string | undefined} */ (undefined));
+      const selected = panel === 'letters' && selectedId ? mailbox?.letters.find(({ id }) => id === selectedId) : undefined;
+      const pending = useMemo(() => mailbox?.letters.filter(isPending).length ?? 0, [mailbox?.letters]);
       const label = receipts === undefined ? '当前会话无法读取 DSH 受理状态' : labelFor(receipt);
       const waitingSince = receipt?.stage === 'accepted' ? receipt.waitingSince : undefined;
       const oceanSource = ocean ?? noOcean;
@@ -5351,10 +5802,64 @@ window.__ModuleLoader__.load({
       const { minimal, sleeping } = useSyncExternalStore(preferences.subscribe, preferences.getSnapshot);
       const dockRef = useRef(/** @type {HTMLDivElement | null} */ (null));
       const oceanRef = useRef(/** @type {HTMLDivElement | null} */ (null));
+      const revealRef = useRef(/** @type {HTMLDivElement | null} */ (null));
       const toggleRef = useRef(/** @type {HTMLButtonElement | null} */ (null));
       const oceanId = useId();
+      const inspectorId = useId();
       const [heightLimit, setHeightLimit] = useState(() => maxOceanHeight);
-      const oceanVisible = ocean !== undefined && expanded && heightLimit > 0;
+      const oceanVisible = ocean !== undefined && expanded && heightLimit >= 32 && panel === null;
+      const showing = panel !== null || oceanVisible;
+      useLayoutEffect(() => {
+        if (panel === 'timing' && receipt?.stage !== 'accepted') setPanel(null);
+      }, [panel, receipt?.stage]);
+      // Keep the outgoing scene only through the closing transition. A second
+      // click reverses the same CSS track without restarting the animation.
+      const [leaving, setLeaving] = useState(() => /** @type {DockTool | 'ocean' | null} */ (null));
+      useLayoutEffect(() => {
+        if (showing) {
+          const active = panel ?? 'ocean';
+          if (leaving !== active) setLeaving(active);
+          return;
+        }
+        if (!document.hidden && revealRef.current?.contains(document.activeElement)) {
+          toggleRef.current?.focus({ preventScroll: true });
+        }
+        if (leaving === null) return;
+        if (document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          setLeaving(null);
+          return;
+        }
+        const timer = window.setTimeout(() => setLeaving(null), 230);
+        return () => window.clearTimeout(timer);
+      }, [showing, panel, leaving]);
+      const visible = showing ? panel ?? 'ocean' : leaving;
+      const inspector = visible === 'ocean' ? null : visible;
+
+      useLayoutEffect(() => {
+        const viewport = revealRef.current?.querySelector('.wd-scroll');
+        if (viewport) viewport.scrollTop = 0;
+      }, [panel, selectedId]);
+
+      function dismiss() {
+        const target = panel === null ? toggleRef.current : dockRef.current?.querySelector('[data-wd-tool="' + panel + '"]');
+        if (panel === null) ocean?.toggle();
+        setPanel(null);
+        select(undefined);
+        if (target instanceof HTMLElement) target.focus({ preventScroll: true });
+      }
+
+      /** @param {DockTool} name @param {string} caption @param {unknown} [extra] */
+      function tool(name, caption, extra) {
+        const title = name === 'letters' && pending ? toolTitles[name] + '，待处理 ' + pending + ' 封' : toolTitles[name];
+        return createElement('button', {
+          type: 'button', className: 'wd-tool', 'data-wd-tool': name, 'aria-label': title,
+          'aria-expanded': panel === name, 'aria-controls': inspectorId, title,
+          onClick() {
+            select(undefined);
+            setPanel(panel === name && !selected ? null : name);
+          },
+        }, icon(name), caption ? createElement('span', { className: 'wd-caption' }, caption) : null, extra);
+      }
 
       useLayoutEffect(() => ocean?.mount(), [ocean]);
 
@@ -5382,11 +5887,11 @@ window.__ModuleLoader__.load({
           const viewportBudget = (viewport?.height ?? window.innerHeight) * 0.45;
           let nativeBudget = viewportBudget;
           if (seat !== null && scroll !== null) {
-            const oceanHeight = oceanRef.current?.offsetHeight ?? 0;
+            const extraHeight = revealRef.current?.offsetHeight ?? 0;
             const composerBudget = scroll.clientHeight - transcriptReserve;
             const draft = seat.querySelector('[data-input-scroll]');
             const draftHeight = draft?.clientHeight ?? 0;
-            const chromeHeight = seat.clientHeight - oceanHeight - draftHeight;
+            const chromeHeight = seat.clientHeight - extraHeight - draftHeight;
             const draftLimit = Math.max(64, composerBudget - chromeHeight);
 
             // DSH already scrolls the draft internally. Short windows need a
@@ -5400,8 +5905,16 @@ window.__ModuleLoader__.load({
             } else {
               restoreDraftLimit();
             }
-            nativeBudget = composerBudget - (seat.clientHeight - oceanHeight);
+            nativeBudget = composerBudget - (seat.clientHeight - extraHeight);
           }
+          // The composer can be much shorter than the viewport in split panes
+          // and when zoomed. Keep the title reachable and scroll only the body.
+          // An empty session has no transcript to reserve. Spend that space
+          // on controls when necessary, without enlarging the animated scene.
+          const extraRoom = root?.closest('[data-phase="hero"]') ? transcriptReserve : 0;
+          const room = Math.max(92, Math.floor(nativeBudget + extraRoom - 4));
+          const style = revealRef.current?.style;
+          if (style && style.getPropertyValue('--wd-room') !== room + 'px') style.setProperty('--wd-room', room + 'px');
           setHeightLimit(Math.max(0, Math.floor(Math.min(maxOceanHeight, viewportBudget, nativeBudget))));
         }
 
@@ -5420,50 +5933,99 @@ window.__ModuleLoader__.load({
         };
       }, [receipts]);
 
+      const accepted = receipt?.stage === 'accepted';
+      const attempt = accepted ? receipt.timing?.attempts.at(-1) : undefined;
+      const failure = attempt?.failure;
+      const warning = failure !== undefined || receipt?.stage === 'unconfirmed' || receipts === undefined;
+      const current = failure !== undefined ? failureGuidance[failure].title
+        : celebrating ? '本轮已完成' : attempt?.outcome === 'stopped' ? '模型调用已停止'
+          : attempt?.outcome === 'finished' && !view.running ? '模型调用已完成'
+            : label.split(' · ').at(-1);
+      const announcement = celebrating && !warning ? '本轮已完成' : label;
+      const mode = sleeping ? '临时休眠' : minimal ? '极简模式' : '';
+      const oceanLabel = mode ? mode + '，打开 WhaleDock 偏好' : expanded && !panel ? '收起海洋' : '展开海洋';
+      const title = selected ? '瓶中信件' : inspector ? toolTitles[inspector] : '';
       return createElement('div', {
-        ref: dockRef,
-        'data-whale-express': receipts === undefined ? 'unavailable' : receipt?.stage ?? 'idle',
-        style: label === '' && !showLetters ? undefined : {
-          padding: '0.25rem 0.65rem', borderRadius: '0.65rem',
-          background: 'color-mix(in srgb, currentColor 6%, transparent)',
+        ref: dockRef, 'data-whaledock': receipts === undefined ? 'unavailable' : receipt?.stage ?? 'idle',
+        onKeyDown(/** @type {KeyboardEvent} */ event) {
+          if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !showing || event.repeat) return;
+          if (event.target instanceof Element && event.target.closest('.wd-dialog')) return;
+          event.preventDefault();
+          event.stopPropagation();
+          dismiss();
         },
-      }, createElement('div', { className: 'whale-express-receipt-row' },
-        createElement('div', null,
-          createElement('div', { ref: statusRef, tabIndex: -1, role: 'status', 'aria-atomic': 'true' }, celebrating ? '本轮已完成' : label),
-          ocean === undefined || minimal || sleeping ? null : createElement('button', {
-            ref: toggleRef, type: 'button', 'aria-expanded': oceanVisible, 'aria-controls': oceanVisible ? oceanId : undefined,
-            onClick: ocean.toggle,
-          }, expanded ? '收起海洋' : '展开海洋'),
-          ocean === undefined ? null : createElement('button', {
-            type: 'button', 'aria-pressed': minimal, onClick: preferences.toggleMinimal,
-          }, '极简模式'),
-          ocean === undefined ? null : createElement('button', {
-            type: 'button', 'aria-pressed': sleeping, onClick: preferences.toggleSleep,
-          }, '临时休眠'),
-          waitingSince === undefined ? null : createElement(WaitingDuration, { key: waitingSince, since: waitingSince }),
-          receipts === undefined ? null : createElement(Wardrobe, { snapshot, growth }),
-        )),
-      receipt?.stage === 'accepted' ? createElement(TimingDetails, { timing: receipt.timing }) : null,
-      mailbox !== null && management !== undefined && letters !== undefined ? createElement(LetterList, {
-        ...mailbox, selected, closeLetter, detailId, management, observeContext: letters.observeContext,
-      }) : null,
-      urgent === undefined || letters === undefined || mailbox === null ? null : createElement(UrgentDelivery, {
-        ...urgent, mailbox, letters, key: urgent.sessionId,
-      }),
-      oceanVisible ? createElement(OceanPanel, {
-        id: oceanId, oceanRef, toggleRef, celebrating, height, heightLimit, resize: ocean.resize,
-        content: createElement('div', { style: { height: '100%', display: 'grid', gridTemplateRows: 'auto minmax(0, 1fr)' } },
-          receipts === undefined ? null : createElement(CourierScene, {
-          key: sceneId, letters: mailbox?.letters ?? [], action: mailbox?.action, view,
-          decoration: snapshot.progress.equipped, canPickShell: snapshot.status === 'ready' && snapshot.progress.shellAvailable,
-          onPickShell: () => { void growth.pickShell(); }, selectedId: selected?.id, detailId,
-          selectLetter: id => setSelection(id === selected?.id ? null : { source: letterSource, id }),
-        }),
-          view.running ? createElement(OceanScene, { key: sceneId, statusRef }) : null,
-          sessionId !== undefined && events !== undefined
-            ? createElement(SpeciesEncounter, { sessionId, events, active: view.running, growth }) : null),
-      }) : null,
-      sessionId !== undefined && events !== undefined ? createElement(FishGuide, { sessionId, events, active: view.running, growth }) : null);
+      }, createElement('div', { className: 'wd-bar' },
+        ocean === undefined ? null : createElement('button', {
+          type: 'button', ref: toggleRef, className: 'wd-brand',
+          'aria-label': oceanLabel, 'aria-controls': mode ? inspectorId : oceanVisible ? oceanId : undefined,
+          'aria-expanded': mode ? panel === 'settings' : oceanVisible,
+          title: mode ? mode + ' · 打开偏好' : expanded && !oceanVisible && !panel ? '可用空间不足，点击取消展开' : oceanLabel,
+          onMouseDown(/** @type {MouseEvent} */ event) {
+            if (event.button === 0 && document.activeElement?.closest('[data-input-scroll]')) event.preventDefault();
+          },
+          onClick() {
+            select(undefined);
+            if (mode) return setPanel(panel === 'settings' ? null : 'settings');
+            setPanel(null);
+            if (!panel || !expanded) ocean.toggle();
+          },
+        }, whaleMark(), !label ? createElement('span', null, mode || 'WhaleDock') : null, icon('chevron')),
+        createElement('div', {
+          ref: statusRef, tabIndex: -1, role: 'status', 'aria-atomic': 'true', className: 'wd-status',
+          title: announcement, 'data-tone': warning ? 'warn' : view.running ? 'active' : 'quiet',
+        }, createElement('span', { className: 'wd-sr' }, announcement),
+        createElement('span', { 'aria-hidden': true },
+          accepted && !warning && !celebrating && current !== 'DSH 已接收'
+            ? createElement('span', { className: 'wd-prefix' }, 'DSH 已接收') : null, current)),
+        waitingSince === undefined ? null : createElement(WaitingDuration, { key: waitingSince, since: waitingSince }),
+        createElement('div', { className: 'wd-tools' },
+          accepted ? tool('timing', '计时') : null,
+          mailbox && management ? tool('letters', '回执', pending > 0 ? createElement('span', {
+            className: 'wd-count', title: '待处理 ' + pending + ' 封',
+          }, pending) : null) : null,
+          urgent && mailbox ? tool('urgent', '紧急投递') : null,
+          receipts === undefined ? null : tool('settings', ''))),
+      createElement('div', {
+        ref: revealRef, className: 'wd-reveal', 'data-shown': showing, inert: !showing,
+      }, createElement('div', { className: 'wd-clip' },
+        visible === 'ocean' && ocean ? createElement(OceanPanel, {
+          id: oceanId, oceanRef, toggleRef, celebrating, height, heightLimit, resize: ocean.resize,
+          content: createElement('div', { className: 'wd-sea' },
+            createElement(Reef, {}),
+            createElement(CourierScene, {
+              key: sceneId, letters: mailbox?.letters ?? [], action: mailbox?.action, view,
+              decoration: snapshot.progress.equipped, canPickShell: snapshot.status === 'ready' && snapshot.progress.shellAvailable,
+              onPickShell: () => { void growth.pickShell(); }, selectedId: selected?.id, detailId,
+              selectLetter(id) {
+                select(id);
+                setPanel('letters');
+                const trigger = dockRef.current?.querySelector('[data-wd-tool="letters"]');
+                if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
+              },
+            }),
+            view.running ? createElement(OceanScene, { key: sceneId, statusRef }) : null,
+            sessionId !== undefined && events !== undefined
+              ? createElement(SpeciesEncounter, { sessionId, events, active: view.running, growth }) : null),
+        }) : null,
+        createElement('section', { id: inspectorId, className: 'wd-inspector', hidden: inspector === null, 'aria-label': title },
+          createElement('header', null, createElement('strong', null, title),
+            selected ? queueButton('全部回执', () => select(undefined)) : null,
+            createElement('button', {
+              type: 'button', 'aria-label': '关闭' + title, title: '关闭 (Esc)', onClick: dismiss,
+            }, icon('close'))),
+          createElement('div', { className: 'wd-scroll' },
+            inspector === 'timing' && accepted ? createElement(TimingDetails, { timing: receipt.timing }) : null,
+            inspector === 'letters' && mailbox && management && letters ? createElement(LetterList, {
+              ...mailbox, selected, detailId, management, observeContext: letters.observeContext,
+            }) : null,
+            urgent && letters && mailbox ? createElement(UrgentDelivery, {
+              ...urgent, mailbox, letters, open: inspector === 'urgent', key: urgent.sessionId,
+            }) : null,
+            createElement('div', { className: 'wd-settings', hidden: inspector !== 'settings' },
+              preference('极简模式', '始终收起海洋', minimal, preferences.toggleMinimal),
+              preference('临时休眠', '本页暂停海洋', sleeping, preferences.toggleSleep),
+              receipts === undefined ? null : createElement(Wardrobe, { snapshot, growth }),
+              sessionId !== undefined && events !== undefined ? createElement(FishGuide, { sessionId, events, active: view.running, growth }) : null))))));
     }
 
     /** @param {import('./dsh-contract').ClientContext} ctx */
@@ -5481,7 +6043,7 @@ window.__ModuleLoader__.load({
 
       ctx.effect(() => {
         const style = document.createElement('style');
-        style.textContent = dockStyles + oceanStyles;
+        style.textContent = '@scope ([data-whaledock]) {' + dockStyles + oceanStyles + '}';
         document.head.append(style);
         return () => {
           style.remove();
@@ -5493,7 +6055,7 @@ window.__ModuleLoader__.load({
 
       ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
         name: 'conversation.input.dock',
-        id: 'whale-express',
+        id: 'whaledock',
         inject(sessionId) {
           const binding = ctx.sessions.binding(sessionId);
           if (binding === undefined) return { growth, preferences };
@@ -5527,7 +6089,7 @@ window.__ModuleLoader__.load({
           byBinding.set(binding, observers);
           return observers;
         },
-      }, ReceiptDock));
+      }, SessionDock));
     }
 
     return { inject: ['slots', 'sessions', 'conversation', 'connection', 'uiSession', 'remote', 'remote.session', 'remote.job', 'remote.subagents', 'uiWorkspace'], apply };

@@ -1,8 +1,8 @@
 {
-  "name": "whale-express",
+  "name": "whaledock",
   "version": "1.0.0",
   "private": true,
-  "description": "小鲸快递 · DeepSeek Harness 消息回执、请求计时与待发追踪",
+  "description": "WhaleDock · DeepSeek Harness 消息回执、请求计时与待发追踪",
   "type": "module",
   "exports": {
     ".": "./src/host.js",
@@ -52,7 +52,7 @@
     "docs/acceptance-issue-26.md",
     "docs/acceptance-issue-10.md",
     "docs/acceptance-issue-27.md",
-    "docs/day15-whale-express.md",
+    "docs/day15-whaledock.md",
     "docs/day15-evidence/",
     "docs/acceptance-issue-17.md",
     "docs/acceptance-issue-18.md",

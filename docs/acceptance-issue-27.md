@@ -2,12 +2,12 @@
 
 2026-12-29 在两个独立的真实 DSH Web 会话，分别从原生输入提交「先别改，先给我看提纲」，等宿主实际写入后打开黄信封。两个会话均记录了入队、写入和收讫后可见的动作。另用五个源码阶段包各做一次原生首发，并在黄信封版本核对卸载与重装。
 
-[Day15 教程](day15-whale-express.md) · [完整实录](day15-evidence/day15-yellow-envelope.webm) · [脱敏会话记录](day15-evidence/sessions.json) · [工单 #27](https://github.com/TheYoungestMvp/DSH_Plugin/issues/27)
+[Day15 教程](day15-whaledock.md) · [完整实录](day15-evidence/day15-yellow-envelope.webm) · [脱敏会话记录](day15-evidence/sessions.json) · [工单 #27](https://github.com/TheYoungestMvp/WhaleDock/issues/27)
 
 ## 环境与取证
 
 - Windows 11 构建 `26300`，Node.js `24.23.0`，Chrome `145.0.7632.160`，官方 npm DSH Web `0.3.0-rc.5`。
-- 小鲸快递 `0.1.0`，使用 `day15-yellow-envelope`，提交 `143b64f76e18342dab56f9588814d770870a4b66`，用 Web 补丁加载。
+- WhaleDock `0.1.0`，使用 `day15-yellow-envelope`，提交 `143b64f76e18342dab56f9588814d770870a4b66`，用 Web 补丁加载。
 - DeepSeek Messages 适配器与现有 Web profile 的 HTTPS 自定义端点，模型 `deepseek-v4.1-flash`。使用工作区所有者会话，Standard 模式与 Workspace Write。样稿是临时公开文稿，工具指令全程只读。第二会话的隔离配置允许模型请求重试两次。
 - 宿主日志时间以 UTC 标注，界面视频显示本机时区。会话、消息和提交标识均以哈希前 12 位核对。录像仅包含隔离的样稿和会话画面。
 
@@ -78,9 +78,9 @@
 
 ## 安装、卸载、重装
 
-用相同宿主与模型配置，依次加小鲸补丁、移除小鲸补丁、恢复小鲸补丁。每种状态在隔离会话发送同一条短提示，均收到模型正文。
+用相同宿主与模型配置，依次加载、移除、恢复 WhaleDock 补丁。每种状态在隔离会话发送同一条短提示，均收到模型正文。
 
-| 操作 | 会话指纹 | 小鲸面板 | 小鲸受理反馈 | 原生消息写入 |
+| 操作 | 会话指纹 | WhaleDock 面板 | WhaleDock 受理反馈 | 原生消息写入 |
 | --- | --- | ---: | ---: | --- |
 | 安装 | `bc080f63bbba` | 1 | 1 | #8 / 1 条 |
 | 卸载 | `7a8ae4dc32ff` | 0 | 0 | #8 / 1 条 |

@@ -1,6 +1,6 @@
 # Issue #24 · 海龟、水母与特色生物
 
-2026-12-28 在 Windows `10.0.26300`、Node `24.23.0`、无头 Chrome `149.0.7827.55` 中运行官方 DSH Web `0.3.0-rc.5`。使用 `--patch` 加载小鲸快递 `0.1.0` 源码，使用独立 DSH 配置、空工作区和持久化浏览器配置。测试选用 DeepSeek-V4.1-Flash、High。模型适配器指向本机延迟返回 HTTP 401 的测试端点，为操作留出等待时间。所有标记消息由原生输入框提交，并从宿主会话日志核对。 [工单 #24](https://github.com/TheYoungestMvp/DSH_Plugin/issues/24) · [父规格 T15–T16](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-28 在 Windows `10.0.26300`、Node `24.23.0`、无头 Chrome `149.0.7827.55` 中运行官方 DSH Web `0.3.0-rc.5`。使用 `--patch` 加载 WhaleDock `0.1.0` 源码，使用独立 DSH 配置、空工作区和持久化浏览器配置。测试选用 DeepSeek-V4.1-Flash、High。模型适配器指向本机延迟返回 HTTP 401 的测试端点，为操作留出等待时间。所有标记消息由原生输入框提交，并从宿主会话日志核对。 [工单 #24](https://github.com/TheYoungestMvp/WhaleDock/issues/24) · [父规格 T15–T16](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 ## 操作和观察
 

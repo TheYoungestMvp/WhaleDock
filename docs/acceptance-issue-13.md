@@ -1,6 +1,6 @@
 # 工单 #13 · 多封信手动整理与合并
 
-2026-12-28 使用官方 npm DSH Web `0.3.0-rc.5`、Windows 11 构建 `26300`、Node `24.23.0`、Chrome `145.0.7632.160` 和小鲸快递 `0.1.0`。以 `--patch` 加载插件，在隔离的宿主所有者会话中使用 Standard 模式和 Workspace Write 权限。官方 DeepSeek Messages 适配器连接本机测试端点，为 `DeepSeek-V4.1-Flash` 提供可控响应。`agent/pre-step` 钩子延长操作窗口。原生提交、领取、队列写入和持久日志均由实际 DSH 会话产生。[工单 #13](https://github.com/TheYoungestMvp/DSH_Plugin/issues/13) · [父规格 T08–T09](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-28 使用官方 npm DSH Web `0.3.0-rc.5`、Windows 11 构建 `26300`、Node `24.23.0`、Chrome `145.0.7632.160` 和 WhaleDock `0.1.0`。以 `--patch` 加载插件，在隔离的宿主所有者会话中使用 Standard 模式和 Workspace Write 权限。官方 DeepSeek Messages 适配器连接本机测试端点，为 `DeepSeek-V4.1-Flash` 提供可控响应。`agent/pre-step` 钩子延长操作窗口。原生提交、领取、队列写入和持久日志均由实际 DSH 会话产生。[工单 #13](https://github.com/TheYoungestMvp/WhaleDock/issues/13) · [父规格 T08–T09](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 会话、消息、提交和完整内容块数组的指纹取各自 SHA-256 的前 12 位。会话指纹使用宿主日志的相对路径。序号来自对应会话的持久日志。
 
@@ -12,7 +12,7 @@
 
 会话 `7d148ff17a48`。
 
-1. 从原生输入框提交 BASE。宿主领取 BASE 后，依次排入 Q1、Q2 和附有 `T08-note.txt` 的信件。原生上传返回 HTTP 200，宿主保留 `file` 和 `text` 两个内容块。小鲸显示附件保留提示，附件信件没有「选入整理」。
+1. 从原生输入框提交 BASE。宿主领取 BASE 后，依次排入 Q1、Q2 和附有 `T08-note.txt` 的信件。原生上传返回 HTTP 200，宿主保留 `file` 和 `text` 两个内容块。WhaleDock 显示附件保留提示，附件信件没有「选入整理」。
 2. 先选 Q2，再选 Q1。预览按队列顺序显示 Q1、Q2，旁边的整理稿包含连续换行和两个行首空格。试用仅含空白的整理稿，再恢复有效草稿。确认前持久日志逐条相等，末尾仍是序号 8，原队列无变更。
 3. 双击「确认合并」。宿主仅记录一次队列替换。Q1 保留原标识和提交来源，Q2 显示「已从队列撤回」，附件原条仍在队列中。合并期间原生发送请求数为零。断开浏览器网络、恢复并刷新同一会话后，合并稿仍在等待领取，Q2 仍为撤回。
 4. 解除步骤等待。实际会话写入合并稿一次，文字与整理稿逐字符相等。日志中 Q2 的 `user/message` 为零。附件独立写入一次，完整内容块与入队时逐块相等。

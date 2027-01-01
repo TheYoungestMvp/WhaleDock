@@ -1,6 +1,6 @@
 # 工单 #8 · 送达邮戳与同批回执
 
-2026-12-27 使用官方 npm DSH Web `0.3.0-rc.5`、Windows 11 26H2（构建 26300）、Node `24.23.0`、Chrome `145.0.7632.160` 和小鲸快递 `0.1.0`。以 Web `--patch` 加载插件，使用独立空白工作区、宿主所有者会话、Standard 模式和默认模型 `DeepSeek-V4.1-Flash`。[工单 #8](https://github.com/TheYoungestMvp/DSH_Plugin/issues/8) · [父规格 T04、T05](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-27 使用官方 npm DSH Web `0.3.0-rc.5`、Windows 11 26H2（构建 26300）、Node `24.23.0`、Chrome `145.0.7632.160` 和 WhaleDock `0.1.0`。以 Web `--patch` 加载插件，使用独立空白工作区、宿主所有者会话、Standard 模式和默认模型 `DeepSeek-V4.1-Flash`。[工单 #8](https://github.com/TheYoungestMvp/WhaleDock/issues/8) · [父规格 T04、T05](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 公网模型试跑记录了六次 `TRANSPORT`，未启动前台工具。可控复测让官方 DeepSeek Messages 适配器连接本机 HTTP 端点，由端点提供工具调用和正文。两次 PowerShell 工具执行、原生输入与 Stop、消息队列、步骤、写入和持久日志均由真实 DSH 生成。指纹取日志文件相对路径、消息 ID 或提交 ID 的 SHA-256 前 12 位。表中的时间为同一宿主日志事件的 `time`，单位为毫秒。
 

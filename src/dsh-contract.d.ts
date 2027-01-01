@@ -1,4 +1,4 @@
-// The DSH v0.3.0-rc.5 plugin interfaces used by Whale Express.
+// The DSH v0.3.0-rc.5 plugin interfaces used by WhaleDock.
 export interface Observable<T> {
   getSnapshot(): T;
   subscribe(listener: () => void): () => void;
@@ -151,10 +151,10 @@ export interface HostContext {
     }): Promise<{ accepted: true }>;
   };
   readonly connection: { readonly rpc: {
-    handle(channel: '/whale-express', handler: (
+    handle(channel: '/whaledock', handler: (
       endpoint: string, payload: unknown, signal: AbortSignal, peer: { readonly principal: { readonly kind: string } },
     ) => Promise<{ ok: true; value: QueueResult }>): () => Promise<void>;
-    handle(channel: '/whale-express-staging', handler: (
+    handle(channel: '/whaledock-staging', handler: (
       endpoint: string, payload: unknown, signal: AbortSignal, peer: { readonly principal: { readonly kind: string } },
     ) => Promise<{ ok: true; value: import('./urgent-staging').StagingResult }>): () => Promise<void>;
   } };
@@ -271,8 +271,8 @@ export interface ClientContext extends EffectScope {
     readonly state: Observable<'connected' | 'connecting' | 'disconnected' | undefined>;
     readonly generation: Observable<{ readonly id: number } | undefined>;
     readonly rpc: {
-      call(channel: '/whale-express', endpoint: 'queue', payload: QueueRequest, signal: AbortSignal): Promise<RpcResult>;
-      call(channel: '/whale-express-staging', endpoint: 'staging', payload: import('./urgent-staging').StagingRequest,
+      call(channel: '/whaledock', endpoint: 'queue', payload: QueueRequest, signal: AbortSignal): Promise<RpcResult>;
+      call(channel: '/whaledock-staging', endpoint: 'staging', payload: import('./urgent-staging').StagingRequest,
         signal: AbortSignal): Promise<{ readonly ok: true; readonly value: import('./urgent-staging').StagingResult } | { readonly ok: false }>;
     };
   };

@@ -1,6 +1,6 @@
 # Issue #19 · T15 鱼群与投喂
 
-2026-12-27 使用官方 DSH Web `0.3.0-rc.5`、小鲸快递 `0.1.0`、Windows `10.0.26300`、Node `24.23.0` 和 Chrome `145.0.7632.160`。通过 `--patch` 在独立 DSH 配置中加载插件源码。适配器为 `deepseek-official / deepseek-v4.1-flash`，界面为 `DeepSeek-V4.1-Flash`、High。[Issue #19](https://github.com/TheYoungestMvp/DSH_Plugin/issues/19) · [T15 验收矩阵](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-27 使用官方 DSH Web `0.3.0-rc.5`、WhaleDock `0.1.0`、Windows `10.0.26300`、Node `24.23.0` 和 Chrome `145.0.7632.160`。通过 `--patch` 在独立 DSH 配置中加载插件源码。适配器为 `deepseek-official / deepseek-v4.1-flash`，界面为 `DeepSeek-V4.1-Flash`、High。[Issue #19](https://github.com/TheYoungestMvp/WhaleDock/issues/19) · [T15 验收矩阵](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 ## 操作顺序
 

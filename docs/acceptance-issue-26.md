@@ -1,6 +1,6 @@
 # Issue #26 · T17 成长存档实机验收
 
-2026-12-29 在两个独立的 DSH 配置中通过 T17 验收。[Issue #26](https://github.com/TheYoungestMvp/DSH_Plugin/issues/26)
+2026-12-29 在两个独立的 DSH 配置中通过 T17 验收。[Issue #26](https://github.com/TheYoungestMvp/WhaleDock/issues/26)
 
 - 实测提交为 `a91bce13d8c2086344cb815ca8ecbb1c31d24f9e`，从该提交加载的客户端文件 SHA-256 为 `98cb400d00a18b1ded838550bb963fe8f0a6e14f1eb25141ecc1a9b7a1dfeb1e`。
 - Windows 10.0.26300、Node.js v24.23.0、官方 DSH 0.3.0-rc.5、Chrome 145.0.7632.160（无头模式）、Playwright 1.64.0、插件 0.1.0。

@@ -1,6 +1,6 @@
 # Issue #23 · 浅海鱼群图鉴扩充
 
-2026-12-28 在 Windows `10.0.26300`、Node `24.23.0`、Chrome `145.0.7632.160`（无头模式）下，运行官方 DSH Web `0.3.0-rc.5`。通过 `--patch` 加载小鲸快递 `0.1.0` 源码，使用独立 DSH 配置、空工作区和持久化 Chrome 配置。时间均为 UTC+8。记录以测试消息标记和实际宿主日志的序号互相核对。 [工单 #23](https://github.com/TheYoungestMvp/DSH_Plugin/issues/23) · [父规范 T15–T16](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-28 在 Windows `10.0.26300`、Node `24.23.0`、Chrome `145.0.7632.160`（无头模式）下，运行官方 DSH Web `0.3.0-rc.5`。通过 `--patch` 加载 WhaleDock `0.1.0` 源码，使用独立 DSH 配置、空工作区和持久化 Chrome 配置。时间均为 UTC+8。记录以测试消息标记和实际宿主日志的序号互相核对。 [工单 #23](https://github.com/TheYoungestMvp/WhaleDock/issues/23) · [父规范 T15–T16](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 DSH 的 DeepSeek-V4.1-Flash 适配器指向本机测试端点。端点收到模型请求后等待 12 秒，再返回 HTTP 401，为每轮留出操作时间。消息均从 DSH 原生输入框提交，宿主实际执行请求、等待、结算和会话持久化。
 

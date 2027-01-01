@@ -1,29 +1,47 @@
-# 小鲸快递 1.0.0
+# WhaleDock 1.0.0
 
-小鲸快递在 DeepSeek Harness（DSH）的原生输入框上方显示投递回执、本次请求计时和待发消息追踪。完整范围见 [SPEC](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)。
+WhaleDock 是 DeepSeek Harness（DSH）的消息追踪与队列管理插件。你在 Agent 工作到一半时补一句话，就能看到它排进了哪个队列、等了多久、最终写入哪一轮的哪一步。也可以在这里查看模型请求计时，整理待发消息或发起紧急投递。
 
-从原生输入到黄信封的跟做步骤、阶段源码和实机核对见 [Day15 综合实战](docs/day15-whale-express.md)。
+名字里的 Dock 来自 DSH 原生输入区的插槽 `conversation.input.dock`。WhaleDock 把工具栏挂在这里。点左侧的小鲸，就能展开海洋，查看每只漂流瓶对应的消息。
+
+[Day15 · 从输入框到送达回执](docs/day15-whaledock.md) · [项目规格](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 ## 在 DSH Web 中加载
 
 实现以 DSH **0.3.0-rc.5** 的 Web 插件接口为目标。用 `dsh --version` 核对宿主版本，实机结果以验收记录为准。
 
-在源码目录运行以下 PowerShell 命令。也可以先用 `npm pack` 生成 `whale-express-1.0.0.tgz`，然后解包并从解出的 `package` 目录运行。从源代码运行前执行 \`npm ci\`。解包后在 \`package\` 目录中执行 \`npm ci --omit=dev\` 安装宿主存储依赖。插件使用 DSH 自带的 React。
+从源码运行时，在仓库根目录执行 `npm ci`。使用安装包时，解压 `npm pack` 生成的 `whaledock-1.0.0.tgz`，在解出的 `package` 目录执行 `npm ci --omit=dev`。插件使用 DSH 自带的 React。
+
+### 从旧版升级
+
+每个 Web 配置只加载一份 WhaleDock。以前通过 `--patch` 启动时，用下方的新补丁替换原参数。如果已在 Web 配置的 `cordis.patch.yml` 中登记插件，备份配置后就地更新对应条目，将 `id` 设为 `whaledock`，`name` 指向新目录中 `src/host.js` 的绝对路径，直接运行 `dsh --profile web`。
+
+重启时沿用原 DSH 配置、浏览器配置和站点地址（协议、主机名与端口）。在原标签页刷新，继续使用原有草稿、成长进度、图鉴和极简模式偏好。WhaleDock 也能导入改名前导出的成长存档。
+
+### 用命令行补丁加载
+
+在上述源码或解包目录运行以下 PowerShell 7 命令。
 
 ```powershell
-$whaleHost = (Resolve-Path -LiteralPath 'src/host.js').Path.Replace('\', '/')
-$whaleName = ConvertTo-Json -InputObject $whaleHost -Compress
-$whalePatch = Join-Path ([System.IO.Path]::GetTempPath()) 'whale-express-1.0.0.patch.yml'
-@('- insert:', '    - id: whale-express', "      name: $whaleName") |
-    Set-Content -LiteralPath $whalePatch -Encoding utf8NoBOM
+$whaleDockHost = (Resolve-Path -LiteralPath 'src/host.js').Path.Replace('\', '/')
+$whaleDockName = ConvertTo-Json -InputObject $whaleDockHost -Compress
+$whaleDockPatch = Join-Path ([System.IO.Path]::GetTempPath()) 'whaledock-1.0.0.patch.yml'
+@('- insert:', '    - id: whaledock', "      name: $whaleDockName") |
+    Set-Content -LiteralPath $whaleDockPatch -Encoding utf8NoBOM
 
 # 切换到想在 DSH 中打开的工作区后，再启动。
-dsh --profile web --patch $whalePatch
+dsh --profile web --patch $whaleDockPatch
 ```
+
+## 使用 WhaleDock
 
 按 DSH 打印的本地地址打开原生界面。新建空白会话，从原生输入框发送一条普通消息。输入框进入原生发送阶段时显示「正在提交」。DSH 提供这条提交的受理回显后，同一状态行显示「DSH 已接收」。若原生输入框结束提交时仍无受理证据，状态行提示核对会话记录。
 
-小鲸随 DSH 外观在浅色水彩和深色发光两种画风间切换。提交时小鲸前探，收到 DSH 受理证据后点头。首发等待从本页观察到受理时计时，切换主题时计时和动作继续。系统减少动态效果时，小鲸静态显示，文字回执仍可读。
+输入框上方的 WhaleDock 工具栏左侧显示最新进度。点小鲸展开海洋，右侧的「计时」「回执」「紧急投递」切换到对应面板。再次点击当前入口可收起面板，返回当时的海洋状态。窄窗里文字会收成图标，悬停可查看名称。用 Tab 定位按钮，按 Enter 或空格操作。焦点在插件内时，Esc 可收起面板并返回入口。
+
+最右侧的调节图标打开「WhaleDock 偏好」，可以切换极简模式、临时休眠，或打开「成长与换装」和「生物图鉴」。
+
+小鲸随 DSH 外观在浅色和深色之间切换。海洋展开时，提交会让小鲸前探，收到 DSH 受理证据后点头。首发等待从本页观察到受理时计时，切换主题时计时和动作继续。系统减少动态效果时，小鲸静态显示，文字回执仍可读。
 
 展开「本次计时」查看 DSH 受理、模型调用启动、首个有效回音和首段正文。回音与正文耗时从宿主首次确认入队起算。调用启动使用当前页面观测到的时间，从原生提交起算。工具增量和有内容的推理可确认服务回音，正文时间等到首个非空正文。每次重试有独立的调用记录。宿主事件或起点缺失时，对应时间显示为不可确认。
 
@@ -31,7 +49,7 @@ dsh --profile web --patch $whalePatch
 
 「本次计时」跟随当前浏览器里的最近一次本地提交。每条请求计时观察该消息首次写入的执行步骤。
 
-展开「消息追踪与送达回执」，可以查看本轮插话、下一轮排队和已有回执。相同文字的不同提交各有一条记录。列表标明 DSH 已接收、已领取和已写入。
+点击「回执」打开「消息追踪与送达回执」。按钮旁的数字表示需要处理或核实的消息数。选择「待处理」只看这些消息，选择「全部」还可查看历史回执。排队消息按宿主队列顺序显示，历史回执按批次从近到远排列，每次显示 30 组。相同文字的不同提交各有一条记录。长消息可以就地展开。
 
 已进入 DSH 队列的消息各有一只漂流瓶。点瓶子可查看对应信件及当前回执。小鲸随宿主记录取信、送达或退回，同一步写入的多封信可以一起送达。开启减少动态效果时，瓶子和回执仍可操作。
 
@@ -47,13 +65,13 @@ dsh --profile web --patch $whalePatch
 
 任务等待期间，点击海面任意位置可投喂，鱼群会向饵料游近、聚集并散开。用 Tab 聚焦「投喂鱼群」，再按 Enter 或空格可在海面中央投喂。海面跟随 DSH 配色。开启系统的减少动态效果后，海面静止，仍会显示投喂位置。
 
-从原生输入框提交消息，任务开始、鱼群出现时就能发现海蓝鱼。点击输入框上方的「图鉴」可查看它的首次发现日期、发现次数和稀有度。切换 DSH 浅色与深色主题可查看两种形态，点击「逗逗它」可让它游近再游回。任务结束后也能打开图鉴。
+从原生输入框提交消息，任务开始、鱼群出现时就能发现海蓝鱼。从「WhaleDock 偏好」打开「生物图鉴」可查看它的首次发现日期、发现次数和稀有度。切换 DSH 浅色与深色主题可查看两种形态，点击「逗逗它」可让它游近再游回。任务结束后也能打开图鉴。
 
 每个会话的同一轮任务只计一次发现。收藏保存在当前浏览器的 IndexedDB 中，同一浏览器配置和同一 DSH 站点地址下的会话共享进度。重启后请使用相同的协议、主机名和端口。清除该站点的数据会清空收藏。
 
 ## 本地成长存档
 
-在「成长与换装」中点击「导出成长存档」，浏览器会下载带格式版本的 JSON 文件。文件包含物种标识、首次发现日期和发现次数，以及成长值、成就、装饰、解锁和奖励去重记录。去重字段使用固定长度的指纹。文件仅包含小鲸的本地进度，消息、附件、草稿、暂存指令、工作区路径和凭据均不在存档中。
+在「成长与换装」中点击「导出成长存档」，浏览器会下载以 `whaledock-` 开头、带格式版本的 JSON 文件。文件包含物种标识、首次发现日期和发现次数，以及成长值、成就、装饰、解锁和奖励去重记录。去重字段使用固定长度的指纹。文件仅包含小鲸的本地进度，消息、附件、草稿、暂存指令、工作区路径和凭据均不在存档中。
 
 在另一个本地 DSH 配置打开真实会话，点击「导入成长存档」并选择文件。核对预览中的成长、装饰和物种，再点击「确认覆盖」或「取消覆盖」。确认后，同一浏览器配置、同一 DSH 站点地址下的会话共享恢复的进度。取消或校验失败会保留现有进度。
 
@@ -95,7 +113,7 @@ dsh --profile web --patch $whalePatch
 
 ## 卸载与重装
 
-停止用上述命令启动的 DSH Web 进程，再用同一配置运行 `dsh --profile web`。原生输入和历史仍由 DSH 管理。重装时重新加上同一个 `--patch $whalePatch` 参数。由配置管理器加载包时，对应的包级补丁为 `cordis.patch.yml`。
+停止 DSH Web 进程。通过命令行加载时，移除 `--patch $whaleDockPatch` 参数。通过 Web 配置加载时，备份配置后只移除 `whaledock` 插件条目。用同一配置运行 `dsh --profile web`，原生输入和历史仍由 DSH 管理。重装时恢复原来的参数或配置条目即可。
 
 ## 开发检查
 

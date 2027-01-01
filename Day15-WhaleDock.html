@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Day 15 · 插话回放 | DeepSeek Harness</title>
+<title>Day 15 · WhaleDock | DeepSeek Harness</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#e9ebe9;color:#192928;font:16px/1.65 "Microsoft YaHei","PingFang SC",sans-serif}
 main{display:grid;grid-template-columns:minmax(330px,590px) minmax(320px,400px);width:min(1120px,100%);align-items:center;gap:clamp(24px,5vw,76px);padding:36px 28px;margin:auto;min-height:100vh}
@@ -22,7 +22,7 @@ input{width:100%;accent-color:#1c42be;margin:0 0 12px;cursor:pointer}output{font
 <main>
   <figure id="poster" aria-label="插话等待时间与工具记录对照图"></figure>
   <section>
-    <div class="eyebrow">DEEPSEEK HARNESS / PLUGIN DEVELOPMENT</div>
+    <div class="eyebrow">WHALEDOCK / DEEPSEEK HARNESS</div>
     <h1>两条插话，几时收到？</h1>
     <p>先点「从头播放」，看同样两句话怎样进入不同步骤。拖动时间轴，可以停在想讲解的那一秒。</p>
     <fieldset>
@@ -66,7 +66,7 @@ function frame(t,m){
   let svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1440" width="1080" height="1440" role="img" aria-label="模拟两次插话的等待时间" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">'+rect(0,0,1080,1440,paper)
   svg+=rect(72,66,24,24,blue)+txt(113,89,'DEEPSEEK HARNESS    /    DAY 15',29,blue,750)+txt(1008,89,'插件原型  ·  模拟数据',28,muted,600,'end')+line(72,121,1008,121,'#c9cfca')
   svg+=txt(68,232,'我说了「先别改」',82,ink,800)+txt(68,336,'AI 什么时候收到？',82,blue,800)
-  svg+=txt(74,406,'插话回放     /     从消息入队，到写入会话步骤',32,muted,500)
+  svg+=txt(74,406,'WhaleDock     /     从消息入队，到写入会话步骤',32,muted,500)
   svg+=rect(72,453,936,118,'#ebeee9',18)+txt(100,504,'第 6 步   ·   读取文稿',34,ink,700)+txt(100,548,'第 0 秒已有工具调用记录',26,muted)
   svg+=txt(980,527,t<toolEnd?'等待工具结果':toolEnd.toFixed(1)+' 秒时返回结果',31,ink,650,'end')
   for(const sec of [0,2,6,10,14]){
@@ -117,7 +117,7 @@ play.onclick=()=>{
 byId('save').onclick=async()=>{
   jump(clock.value)
   const img=new Image(),canvas=document.createElement('canvas'),notice=byId('notice')
-  const name='Day15-'+buttons[mode].textContent+'-'+clock.value+'ds.png'
+  const name='Day15-WhaleDock-'+buttons[mode].textContent+'-'+clock.value+'ds.png'
   try{
     img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(byId('poster').innerHTML)
     await img.decode()

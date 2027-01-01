@@ -1,10 +1,10 @@
                                                     # Day 15｜我说了「先别改」，AI 什么时候收到？
 
-**DeepSeek Harness 深度拆解 · Plugin Development**　｜　调研日期 2026 年 12 月 24 日
+**DeepSeek Harness 深度拆解 · Plugin Development · WhaleDock**　｜　调研日期 2026 年 12 月 24 日
 
-建议做一个叫 **「插话回放」** 的小插件。保留 DSH 原来的输入框，把运行中发出的每条补充要求，画成一条从入队到进入执行步骤的短线。两句相隔很久的话，有可能一起进入同一步。让读者亲眼看见这一幕，就能理解为什么有时候催第二遍也没用。
+**WhaleDock** 最初的想法是回放插话的投递过程。保留 DSH 原来的输入框，把运行中发出的每条补充要求，画成一条从入队到进入执行步骤的短线。两句相隔很久的话，有可能一起进入同一步。让读者亲眼看见这一幕，就能理解为什么有时候催第二遍也没用。
 
-[打开离线原型](Day15-插话回放.html)　·　[查看 7 页脚本与开发步骤](Day15-小红书脚本.md)　·　[查看目录查重记录](Day15-查重记录.md)
+[打开离线原型](Day15-WhaleDock.html)　·　[查看 7 页脚本与开发步骤](Day15-小红书脚本.md)　·　[查看目录查重记录](Day15-查重记录.md)
 
 > **选题结论**　有证据表明用户反复遇到运行中纠偏、消息状态不明的问题。对“逐条回放”这一具体产品形态，需求还需实测。公开资料不足以断言它是全市场需求最大的插件，也不足以保证没有任何同类实现。
 
@@ -20,7 +20,7 @@
 
 | 方向 | 用户已经表达的需求 | 仍值得试的具体做法 | 取舍 |
 |---|---|---|---|
-| **插话回放** | 6 个不同 DSH 账号分别反馈消息状态、延迟或希望中断。其中特别明确要求进度展示的有 [#6188](https://github.com/deepseek-ai/deepseek-harness/discussions/6188) | 对齐原生插话、等候时间、期间的工具记录和最终进入的步骤。让两次催促的时间线可以并排看 | 首选。只读，反差强，能讲事件和界面扩展。最需要验证的是用户看完后是否会改变下一步操作 |
+| **WhaleDock** | 6 个不同 DSH 账号分别反馈消息状态、延迟或希望中断。其中特别明确要求进度展示的有 [#6188](https://github.com/deepseek-ai/deepseek-harness/discussions/6188) | 对齐原生插话、等候时间、期间的工具记录和最终进入的步骤。让两次催促的时间线可以并排看 | 首选。只读，反差强，能讲事件和界面扩展。最需要验证的是用户看完后是否会改变下一步操作 |
 | **联网搜索小票** | 4 个不同账号提到搜索请求展开、费用归属或用量核对。见 [#3869](https://github.com/deepseek-ai/deepseek-harness/discussions/3869)、[#6395](https://github.com/deepseek-ai/deepseek-harness/discussions/6395)、[#7189](https://github.com/deepseek-ai/deepseek-harness/discussions/7189)、[#10729](https://github.com/deepseek-ai/deepseek-harness/discussions/10729) | 一次联网动作携带 4 个搜索词，其中 1 个完全重复。执行前展示预计 3 条不同查询，由用户整批放行或拒绝 | 最适合想教后端插件的读者。费用问题直接，预先弹窗是否受欢迎还不确定 |
 | **两版拼一稿** | 写作者提出[保留两版并组合](https://community.openai.com/t/proposal-to-improve-the-chatgpt-interface-the-ability-to-save-switch-between-and-combine-alternative-responses/1409618)和[选取回复手动重排](https://community.openai.com/t/allow-users-to-save-selected-responses-from-different-chats-into-a-project-and-manually-reorder-them/1393292)。DSH 有[多轮局部批注的相关诉求](https://github.com/deepseek-ai/deepseek-harness/discussions/9369) | 从同一对话里任意选两稿，点选第一稿开头、第二稿正文，拼成可复制的第三稿。只用原文 | 最适合作者用自己的小红书改稿过程演示。外部需求更明确，DSH 直接证据偏少 |
 | **文件链接体检** | 12 月的一周内，同一类 Windows 路径问题出现 6 个主题帖，含回帖可辨认出 10 个报告或复现账号 | 批量检查历史回复指向的本地文件，区分文件可达、可修正、找不到、无法核验 | 近期同一故障最集中。已有精准修复插件，受平台和版本限制，不建议用它做首期插件教学 |

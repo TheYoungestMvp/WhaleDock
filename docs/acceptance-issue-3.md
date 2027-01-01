@@ -1,10 +1,10 @@
 # 工单 #3 · 旧消息暂存能力实测
 
-DSH Web 0.3.0-rc.5 在 Workspace Write 权限下，原生停止与客户端重连保留了尚未领取的队列。停止已领取且尚未写入的消息时，`step/start` 前中断的批次按原标识退回，重连后仍在。`step/start` 后、写入前中断的批次没有退回，重连后也未恢复。长工具补测还确认手动发信会唤醒旧队列。这组环境采用 Q45 A 人工核对路径。[SPEC](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1) · [工单 #3](https://github.com/TheYoungestMvp/DSH_Plugin/issues/3)
+DSH Web 0.3.0-rc.5 在 Workspace Write 权限下，原生停止与客户端重连保留了尚未领取的队列。停止已领取且尚未写入的消息时，`step/start` 前中断的批次按原标识退回，重连后仍在。`step/start` 后、写入前中断的批次没有退回，重连后也未恢复。长工具补测还确认手动发信会唤醒旧队列。这组环境采用 Q45 A 人工核对路径。[SPEC](https://github.com/TheYoungestMvp/WhaleDock/issues/1) · [工单 #3](https://github.com/TheYoungestMvp/WhaleDock/issues/3)
 
 ## 2026-12-26 · 实测环境
 
-- 官方 npm 安装 `@deepseek-ai/dsh@0.3.0-rc.5`，Windows `10.0.26300`，Node `24.23.0`，Chrome `145.0.7632.160`。测试使用独立 DSH 配置和临时空白工作区。工单只测宿主能力，未加载小鲸快递插件。
+- 官方 npm 安装 `@deepseek-ai/dsh@0.3.0-rc.5`，Windows `10.0.26300`，Node `24.23.0`，Chrome `145.0.7632.160`。测试使用独立 DSH 配置和临时空白工作区。工单只测宿主能力，未加载 WhaleDock 插件。
 - 宿主日志确认 `deepseek-official / deepseek-flash`，界面显示 `DeepSeek-V4.1-Flash`。两次实测分别在模型尝试报告 `TRANSPORT`（`DeepSeek Messages transport failed`）和 `SERVER` 后进入重试。本次终止的是这些真实的前台请求，首条消息要求运行的无副作用等待命令尚未开始。官方模型目录 `/models` 返回 HTTP 401 的记录只对应目录请求。
 - 操作经过真实 DSH 原生 Web 界面。取证使用实际请求回执、界面重连结果和同一会话的持久日志。以下会话、消息、提交标识均为 SHA-256 前 12 位。
 
@@ -98,5 +98,5 @@ DSH Web 0.3.0-rc.5 在 Workspace Write 权限下，原生停止与客户端重�
 
 - 原生 Stop 保留队列，下一次发送允许旧消息继续进入执行步骤。上游同版本的 Stop 使用 `keepInbox: true`，公开队列变更是单条 `edit`、`remove` 和 `steer`。本次可验证的原生操作没有提供冻结两条队列、保留次序并等待手动恢复的能力证据。[DSH 会话命令](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/api/session-controller/src/commands.ts#L453-L549)
 - 这组环境使用 Q45 A 时，先保留紧急稿，请求停止并让用户核对原队列。提示「旧消息仍可能继续执行」。只在用户明确确认后提交新信，停止和新信的状态分别依据实际记录更新。
-- 步骤开始前，已领取批次按原标识退回下一轮队首，且保留到重连后。步骤开始后，消息仍可能因停止未写入，同时不在队列里。小鲸快递应在找到相同标识的实际写入记录后确认送达，在找到退回记录后恢复等待。该步骤分界与同版本宿主的收件箱投影相符。[DSH 收件箱实现](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/agent-loop/src/inbox.ts#L956-L1109)
+- 步骤开始前，已领取批次按原标识退回下一轮队首，且保留到重连后。步骤开始后，消息仍可能因停止未写入，同时不在队列里。WhaleDock 应在找到相同标识的实际写入记录后确认送达，在找到退回记录后恢复等待。该步骤分界与同版本宿主的收件箱投影相符。[DSH 收件箱实现](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/agent-loop/src/inbox.ts#L956-L1109)
 - 自动隔离并手动恢复、其他 DSH 版本及非所有者权限仍待验证。当前没有通过 T10 的能力证据。T11 的插件端紧急稿、显式确认与重发去重由 V0.3 集成后验收。

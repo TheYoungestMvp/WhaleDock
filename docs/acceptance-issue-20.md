@@ -1,6 +1,6 @@
 # Issue #20 · T15 气泡与小鲸鱼互动
 
-2026-12-27 在 Windows `10.0.26300`、Node `24.23.0`、Chrome `145.0.7632.160` 和官方 DSH Web `0.3.0-rc.5` 中，通过 `--patch` 加载小鲸快递 `0.1.0` 的源码。使用临时工作区和原生 DSH 输入区。以下会话及提交指纹分别取会话日志相对路径和提交 `rpcId` 的 SHA-256 前 12 位。[Issue #20](https://github.com/TheYoungestMvp/DSH_Plugin/issues/20)
+2026-12-27 在 Windows `10.0.26300`、Node `24.23.0`、Chrome `145.0.7632.160` 和官方 DSH Web `0.3.0-rc.5` 中，通过 `--patch` 加载 WhaleDock `0.1.0` 的源码。使用临时工作区和原生 DSH 输入区。以下会话及提交指纹分别取会话日志相对路径和提交 `rpcId` 的 SHA-256 前 12 位。[Issue #20](https://github.com/TheYoungestMvp/WhaleDock/issues/20)
 
 ## 等待与送达
 

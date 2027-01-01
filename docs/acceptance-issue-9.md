@@ -1,6 +1,6 @@
 # 工单 #9 · 消息退回与断线恢复实测
 
-2026-12-27 使用官方 npm DSH Web `0.3.0-rc.5`、Windows 11 26H2（构建 26300）、Node `24.23.0`、Chrome `145.0.7632.160`、小鲸快递 `0.1.0`。每个场景使用独立的 DSH 配置和空白工作区，以 Web `--patch` 加载插件，通过宿主所有者的 Standard 会话操作原生输入框、停止按钮和队列。官方 DeepSeek Messages 适配器 `deepseek-official / deepseek-flash` 指向本机可控 HTTP 端点。工具执行、收件箱、步骤、消息写入和重连由真实 DSH 处理。[工单 #9](https://github.com/TheYoungestMvp/DSH_Plugin/issues/9) · [父规格 T05、T07](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-27 使用官方 npm DSH Web `0.3.0-rc.5`、Windows 11 26H2（构建 26300）、Node `24.23.0`、Chrome `145.0.7632.160`、WhaleDock `0.1.0`。每个场景使用独立的 DSH 配置和空白工作区，以 Web `--patch` 加载插件，通过宿主所有者的 Standard 会话操作原生输入框、停止按钮和队列。官方 DeepSeek Messages 适配器 `deepseek-official / deepseek-flash` 指向本机可控 HTTP 端点。工具执行、收件箱、步骤、消息写入和重连由真实 DSH 处理。[工单 #9](https://github.com/TheYoungestMvp/WhaleDock/issues/9) · [父规格 T05、T07](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 以下指纹取会话日志相对路径、消息标识或提交标识的 SHA-256 前 12 位。序号和毫秒时间取自 DSH 持久会话日志。邮戳数量、状态和耗时取自同一消息标识的插件回执。
 

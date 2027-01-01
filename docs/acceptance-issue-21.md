@@ -1,6 +1,6 @@
 # Issue #21 · T16 海蓝鱼与跨会话收藏
 
-2026-12-27 在 Windows `10.0.26300`、Node `24.23.0`、Chrome `145.0.7632.160`（无头模式）中运行官方 DSH Web `0.3.0-rc.5`。用 `--patch` 加载小鲸快递 `0.1.0` 工作区源码。DSH 使用独立配置、空工作区，Chrome 使用独立持久化目录，重启时沿用原站点地址。界面为 DeepSeek-V4.1-Flash、High。时间按 UTC+8 记录，序号各自取自会话持久日志。下文用消息中的测试标记代替会话标识。[Issue #21](https://github.com/TheYoungestMvp/DSH_Plugin/issues/21) · [T16 验收矩阵](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-27 在 Windows `10.0.26300`、Node `24.23.0`、Chrome `145.0.7632.160`（无头模式）中运行官方 DSH Web `0.3.0-rc.5`。用 `--patch` 加载 WhaleDock `0.1.0` 工作区源码。DSH 使用独立配置、空工作区，Chrome 使用独立持久化目录，重启时沿用原站点地址。界面为 DeepSeek-V4.1-Flash、High。时间按 UTC+8 记录，序号各自取自会话持久日志。下文用消息中的测试标记代替会话标识。[Issue #21](https://github.com/TheYoungestMvp/WhaleDock/issues/21) · [T16 验收矩阵](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 ## 原生输入与图鉴
 

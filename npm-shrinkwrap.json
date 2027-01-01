@@ -1,11 +1,11 @@
 {
-  "name": "whale-express",
+  "name": "whaledock",
   "version": "1.0.0",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
-      "name": "whale-express",
+      "name": "whaledock",
       "version": "1.0.0",
       "dependencies": {
         "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.5",

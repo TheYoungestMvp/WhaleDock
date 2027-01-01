@@ -1,6 +1,6 @@
 # 工单 #11 · 一鲸多瓶投递实测
 
-2026-12-28 使用官方 DSH Web `0.3.0-rc.5`、Windows 11（构建 26300）、Node `24.23.0`、Chrome `145.0.7632.160`、Playwright `1.66.0-alpha-2026-12-10` 和小鲸快递 `0.1.0`。每个场景使用独立的 DSH 配置、Chrome profile 和空白工作区，以 `--patch` 加载插件。官方 DeepSeek Messages 适配器连接提供可重复流式响应的回环端点。队列、前台 `pwsh` 工具、步骤边界、停止、写入和连接恢复由官方 DSH 宿主执行。[工单 #11](https://github.com/TheYoungestMvp/DSH_Plugin/issues/11) · [父规格 T04、T05、T15](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-28 使用官方 DSH Web `0.3.0-rc.5`、Windows 11（构建 26300）、Node `24.23.0`、Chrome `145.0.7632.160`、Playwright `1.66.0-alpha-2026-12-10` 和 WhaleDock `0.1.0`。每个场景使用独立的 DSH 配置、Chrome profile 和空白工作区，以 `--patch` 加载插件。官方 DeepSeek Messages 适配器连接提供可重复流式响应的回环端点。队列、前台 `pwsh` 工具、步骤边界、停止、写入和连接恢复由官方 DSH 宿主执行。[工单 #11](https://github.com/TheYoungestMvp/WhaleDock/issues/11) · [父规格 T04、T05、T15](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 指纹取会话日志相对路径、消息 ID 或提交 ID 的 SHA-256 前 12 位。日志序号和入队至写入的时间差取自宿主持久记录。动作和邮戳在相同消息 ID 的界面上核对。
 

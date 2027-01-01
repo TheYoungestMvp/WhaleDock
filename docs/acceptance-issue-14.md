@@ -1,6 +1,6 @@
 # 工单 #14 · 紧急投递与人工确认实测
 
-2026-12-28 使用官方 npm DSH Web `0.3.0-rc.5`、Windows 11 26H2（构建 26300）、Node `24.23.0`、Chrome `145.0.7632.160` 和小鲸快递 `0.1.0`（提交 `c345557`）。各场景使用独立 DSH 配置、空白工作区和原生 Standard 会话。官方 DeepSeek Messages 适配器 `deepseek-official / deepseek-flash` 指向本机可控 HTTP 端点。测试钩子只延迟宿主的真实 `agent/request` 或 `agent/pre-step`。队列、停止、步骤、写入和会话重连均由 DSH 处理。 [工单 #14](https://github.com/TheYoungestMvp/DSH_Plugin/issues/14) · [父规格第 5 节及 T11、T12](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-28 使用官方 npm DSH Web `0.3.0-rc.5`、Windows 11 26H2（构建 26300）、Node `24.23.0`、Chrome `145.0.7632.160` 和 WhaleDock `0.1.0`（提交 `c345557`）。各场景使用独立 DSH 配置、空白工作区和原生 Standard 会话。官方 DeepSeek Messages 适配器 `deepseek-official / deepseek-flash` 指向本机可控 HTTP 端点。测试钩子只延迟宿主的真实 `agent/request` 或 `agent/pre-step`。队列、停止、步骤、写入和会话重连均由 DSH 处理。 [工单 #14](https://github.com/TheYoungestMvp/WhaleDock/issues/14) · [父规格第 5 节及 T11、T12](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 会话、消息和提交指纹是对应相对会话日志路径或标识的 SHA-256 前 12 位。序号和毫秒时间取自 DSH 持久会话日志。BASE、OLD、URGENT 和 AFTER 是测试消息的缩写。
 
@@ -61,5 +61,5 @@ DSH rc.5 的 `session/cancel` 请求只包含 `sessionId`。宿主取消收到�
 
 ## 未验证项
 
-- T12 的后台任务、子 Agent 并存与权限分列由 [工单 #15](https://github.com/TheYoungestMvp/DSH_Plugin/issues/15) 覆盖。可靠隔离和手动恢复旧队列由 [工单 #16](https://github.com/TheYoungestMvp/DSH_Plugin/issues/16) 覆盖。
+- T12 的后台任务、子 Agent 并存与权限分列由 [工单 #15](https://github.com/TheYoungestMvp/WhaleDock/issues/15) 覆盖。可靠隔离和手动恢复旧队列由 [工单 #16](https://github.com/TheYoungestMvp/WhaleDock/issues/16) 覆盖。
 - 公网模型、非所有者权限、不同 DSH 版本和跨浏览器标签页并发提交。

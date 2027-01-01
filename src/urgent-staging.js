@@ -41,6 +41,7 @@ const operation = z.object({
   rows: z.array(row),
 });
 export const stagingDomain = defineDomain({
+  // Keep the existing storage domain so pending operations survive the rename.
   name: 'whale_express_staging',
   layout: 'per-record',
   version: 1,

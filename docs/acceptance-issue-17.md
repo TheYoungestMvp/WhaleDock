@@ -1,6 +1,6 @@
 # 工单 #17 · 海洋面板缩放与手动收起
 
-2026-12-27 使用官方 DSH Web `0.3.0-rc.5`、小鲸快递 `0.1.0`、Windows `10.0.26300`、Node `24.23.0` 和 Chrome `145.0.7632.160` 实测。在独立 DSH 配置和空工作区中用 `--patch` 加载插件。会话使用 Standard 模式、Workspace Write 和 `deepseek-official / deepseek-v4.1-flash`。尺寸取自真实页面的布局，事件取自同一 DSH 会话的持久记录。 [工单 #17](https://github.com/TheYoungestMvp/DSH_Plugin/issues/17) · [父规格 T13](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-27 使用官方 DSH Web `0.3.0-rc.5`、WhaleDock `0.1.0`、Windows `10.0.26300`、Node `24.23.0` 和 Chrome `145.0.7632.160` 实测。在独立 DSH 配置和空工作区中用 `--patch` 加载插件。会话使用 Standard 模式、Workspace Write 和 `deepseek-official / deepseek-v4.1-flash`。尺寸取自真实页面的布局，事件取自同一 DSH 会话的持久记录。 [工单 #17](https://github.com/TheYoungestMvp/WhaleDock/issues/17) · [父规格 T13](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 ## 尺寸与原生输入
 

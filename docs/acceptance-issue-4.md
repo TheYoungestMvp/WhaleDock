@@ -1,6 +1,6 @@
 # Issue #4 · 模型回音与首次正文计时
 
-2026-12-27 使用官方 DSH Web `0.3.0-rc.5`、小鲸快递 `0.1.0`、Windows、Node `24.23.0` 和 Chrome `145.0.7632.160` 实测。测试经过原生输入框和会话界面。会话和提交标识使用 SHA-256 指纹前 12 位。型号与事件来自宿主的 `request/context` 和同一会话的持久记录。[Issue #4](https://github.com/TheYoungestMvp/DSH_Plugin/issues/4)
+2026-12-27 使用官方 DSH Web `0.3.0-rc.5`、WhaleDock `0.1.0`、Windows、Node `24.23.0` 和 Chrome `145.0.7632.160` 实测。测试经过原生输入框和会话界面。会话和提交标识使用 SHA-256 指纹前 12 位。型号与事件来自宿主的 `request/context` 和同一会话的持久记录。[Issue #4](https://github.com/TheYoungestMvp/WhaleDock/issues/4)
 
 ## 流式正文
 

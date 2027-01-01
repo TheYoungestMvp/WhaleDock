@@ -1,8 +1,8 @@
 # Issue #22 · 贝壳、成就与个性化装饰
 
-2026-12-28 在 Windows `10.0.26300`、Node `24.23.0`、Chrome `145.0.7632.160`（无头模式）、官方 DSH Web `0.3.0-rc.5` 下验收。通过 `--patch` 加载小鲸快递 `0.1.0` 工作区源码。使用隔离的 DSH 配置、空白工作区和浏览器配置。测试使用 DSH 自带的 DeepSeek 适配器连接环回 Messages API。消息提交、排队、停止和写入均由 DSH 原生界面和宿主执行。下文仅保留测试标记、会话与消息指纹和宿主日志序号。[Issue #22](https://github.com/TheYoungestMvp/DSH_Plugin/issues/22) · [T05、T15、T16 验收矩阵](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-28 在 Windows `10.0.26300`、Node `24.23.0`、Chrome `145.0.7632.160`（无头模式）、官方 DSH Web `0.3.0-rc.5` 下验收。通过 `--patch` 加载 WhaleDock `0.1.0` 工作区源码。使用隔离的 DSH 配置、空白工作区和浏览器配置。测试使用 DSH 自带的 DeepSeek 适配器连接环回 Messages API。消息提交、排队、停止和写入均由 DSH 原生界面和宿主执行。下文仅保留测试标记、会话与消息指纹和宿主日志序号。[Issue #22](https://github.com/TheYoungestMvp/WhaleDock/issues/22) · [T05、T15、T16 验收矩阵](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
-实现前在 `0fcce07` 的真实 DSH 会话确认原生输入、小鲸已加载，未出现「拾取贝壳」和「成长与换装」入口。
+实现前在 `0fcce07` 的真实 DSH 会话确认原生输入、WhaleDock 已加载，未出现「拾取贝壳」和「成长与换装」入口。
 
 ## T05 · 领取、退回、写入与重试
 
@@ -29,5 +29,5 @@
 
 ## 复现条件与验收边界
 
-- 以 `--profile web --host 127.0.0.1 --no-open` 启动 DSH。使用独立的 `DSH_HOME` 与 `workspace-controller.documentsDirectory`，通过 `--patch` 加载小鲸插件、环回 DeepSeek 适配器地址和两个首次命中才阻塞的等待钩子。钩子分别在 `agent/pre-step` 和 `agent/request` 监听当前真实轮次的 `AbortSignal`。监听到停止便交给 DSH 完成回滚或结算。重启时保留原端口，使 Chrome 从同一站点读取成长。
+- 以 `--profile web --host 127.0.0.1 --no-open` 启动 DSH。使用独立的 `DSH_HOME` 与 `workspace-controller.documentsDirectory`，通过 `--patch` 加载 WhaleDock 插件、环回 DeepSeek 适配器地址和两个首次命中才阻塞的等待钩子。钩子分别在 `agent/pre-step` 和 `agent/request` 监听当前真实轮次的 `AbortSignal`。监听到停止便交给 DSH 完成回滚或结算。重启时保留原端口，使 Chrome 从同一站点读取成长。
 - 环回地址对旧信首次主模型请求返回 HTTP 503，后续返回有效 SSE。DSH 实际产生失败尝试与成功助手记录。模型测试端点和计时钩子用于控制等待与错误条件。官方生产 API、其他宿主版本、跨自然日拾取与宿主收到写入事件后磁盘检查点失败的情形仍待验证。

@@ -1,6 +1,6 @@
 # Issue #25 · T15–T16 随机偶遇与稀有生物
 
-2026-12-28 在 Windows `10.0.26300`、Node `24.23.0` 和 Chrome `149.0.7827.55`（无头模式）运行官方 DSH Web `0.3.0-rc.5`。通过 `--patch` 加载小鲸快递 `0.1.0` 源码，使用独立 DSH 配置、工作区及浏览器档案。模型为 `deepseek-official / deepseek-v4.1-flash`、High。适配器指向本机测试端点，延迟返回流式短正文。原生提交、轮次、队列、回执和日志均由 DSH 自身处理。下文用测试消息标记定位脱敏日志，时间按 UTC+8 记录。[Issue #25](https://github.com/TheYoungestMvp/DSH_Plugin/issues/25) · [T15–T16 验收矩阵](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-28 在 Windows `10.0.26300`、Node `24.23.0` 和 Chrome `149.0.7827.55`（无头模式）运行官方 DSH Web `0.3.0-rc.5`。通过 `--patch` 加载 WhaleDock `0.1.0` 源码，使用独立 DSH 配置、工作区及浏览器档案。模型为 `deepseek-official / deepseek-v4.1-flash`、High。适配器指向本机测试端点，延迟返回流式短正文。原生提交、轮次、队列、回执和日志均由 DSH 自身处理。下文用测试消息标记定位脱敏日志，时间按 UTC+8 记录。[Issue #25](https://github.com/TheYoungestMvp/WhaleDock/issues/25) · [T15–T16 验收矩阵](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 ## 操作顺序
 

@@ -1,6 +1,6 @@
 # Issue #18 · 智能展开、极简与临时休眠
 
-2026-12-27 在 Windows `10.0.26300`、Node.js `24.23.0` 和 Chrome `145.0.7632.160` 上，用官方 DSH Web `0.3.0-rc.5` 加载小鲸快递 `0.1.0` 源码。会话使用 Standard、Workspace Write 和 `deepseek-official / deepseek-v4.1-flash`。测试使用独立 DSH 配置与空工作区。官方适配器向回环 HTTP 端点发出实际请求，由该端点控制流式正文的时间、PowerShell 工具调用和 HTTP 401。提交、插话、工具执行和轮次结算均由真实 DSH 处理。 [Issue #18](https://github.com/TheYoungestMvp/DSH_Plugin/issues/18) · [父规格 T13–T14](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-27 在 Windows `10.0.26300`、Node.js `24.23.0` 和 Chrome `145.0.7632.160` 上，用官方 DSH Web `0.3.0-rc.5` 加载 WhaleDock `0.1.0` 源码。会话使用 Standard、Workspace Write 和 `deepseek-official / deepseek-v4.1-flash`。测试使用独立 DSH 配置与空工作区。官方适配器向回环 HTTP 端点发出实际请求，由该端点控制流式正文的时间、PowerShell 工具调用和 HTTP 401。提交、插话、工具执行和轮次结算均由真实 DSH 处理。 [Issue #18](https://github.com/TheYoungestMvp/WhaleDock/issues/18) · [父规格 T13–T14](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 ## 等待、正文和完成
 

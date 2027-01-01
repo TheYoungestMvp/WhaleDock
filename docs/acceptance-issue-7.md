@@ -1,6 +1,6 @@
 # 工单 #7 · 多条待发送消息追踪实测
 
-2026-12-27 使用官方 npm DSH Web `0.3.0-rc.5`、Windows `10.0.26300`、Node `24.23.0`、Chrome `145.0.7632.160` 和小鲸快递 `0.1.0`。测试通过 Web `--patch` 加载插件，使用本机宿主所有者会话、Standard 模式、Workspace Write 权限和 `DeepSeek-V4.1-Flash`（High）。浏览器自动化操作原生输入框和侧栏，读取插件界面及宿主持久日志。[工单 #7](https://github.com/TheYoungestMvp/DSH_Plugin/issues/7)
+2026-12-27 使用官方 npm DSH Web `0.3.0-rc.5`、Windows `10.0.26300`、Node `24.23.0`、Chrome `145.0.7632.160` 和 WhaleDock `0.1.0`。测试通过 Web `--patch` 加载插件，使用本机宿主所有者会话、Standard 模式、Workspace Write 权限和 `DeepSeek-V4.1-Flash`（High）。浏览器自动化操作原生输入框和侧栏，读取插件界面及宿主持久日志。[工单 #7](https://github.com/TheYoungestMvp/WhaleDock/issues/7)
 
 ## 操作顺序
 

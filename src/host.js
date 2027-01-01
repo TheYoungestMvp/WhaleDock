@@ -324,7 +324,7 @@ export function apply(ctx) {
       await handling.close();
     });
   });
-  ctx.effect(() => ctx.connection.rpc.handle('/whale-express-staging', async (endpoint, payload, signal, peer) => {
+  ctx.effect(() => ctx.connection.rpc.handle('/whaledock-staging', async (endpoint, payload, signal, peer) => {
     if (endpoint !== 'staging' || peer.principal.kind !== 'owner' || staging === undefined) return { ok: true, value: { kind: 'unavailable' } };
     const request = stagingRequest.safeParse(payload);
     try {
@@ -336,7 +336,7 @@ export function apply(ctx) {
   }));
   /** @type {Map<string, MergePermit>} */
   const permits = new Map();
-  ctx.effect(() => ctx.connection.rpc.handle('/whale-express',
+  ctx.effect(() => ctx.connection.rpc.handle('/whaledock',
     async (endpoint, payload, signal, peer) => {
       /** @type {QueueResult} */
       let value = { kind: 'unavailable' };

@@ -1,8 +1,10 @@
-# Day15 · 在 DeepSeek Harness 的输入框边养一头鲸鱼
+# Day15 · WhaleDock，在 DeepSeek Harness 的输入框边养一头鲸鱼
 
-我让 DeepSeek Harness（DSH）先用工具读一篇示例文稿。工具运行时，我在原生输入框补了一句「先别改，先给我看提纲」。要弄清这句话有没有赶上当前任务，我需要看三处证据。小鲸快递的漂流瓶告诉我 DSH 把它排去了哪里，邮戳定位它真正写入的步骤，黄色信封把这一步前后的工具和正文接起来。
+上一期读到了 DSH 原生输入区的插槽 `conversation.input.dock`。这次，我让一头小鲸停靠在这里，给中途插入的消息送回执。这个插件叫 WhaleDock。
 
-可以从下面的步骤开始跟做。附录保留 T18 的实机证据、运行环境和验证范围。 [T18 实机核对记录](acceptance-issue-27.md) · [工单 #27](https://github.com/TheYoungestMvp/DSH_Plugin/issues/27) · [父规格](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+我让 DeepSeek Harness（DSH）先用工具读一篇示例文稿。工具运行时，我在原生输入框补了一句「先别改，先给我看提纲」。要弄清这句话有没有赶上当前任务，我需要看三处证据。漂流瓶告诉我 DSH 把它排去了哪里，邮戳定位它真正写入的步骤，黄信封把这一步前后的工具和正文接起来。
+
+可以从下面的步骤开始跟做。附录保留 T18 的实机证据、运行环境和验证范围。 [T18 实机核对记录](acceptance-issue-27.md) · [工单 #27](https://github.com/TheYoungestMvp/WhaleDock/issues/27) · [父规格](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 ## 先把插件装到 DSH Web
 
@@ -12,22 +14,22 @@
 npm exec --yes --package='@deepseek-ai/dsh@0.3.0-rc.5' -- dsh --version
 ```
 
-从本文所在的仓库版本开始，或从阶段索引检出「黄信封」。预先给 DSH 配好你有权使用的模型服务，录屏前关闭配置窗口。
+从当前版本开始，或从阶段索引检出「黄信封」。预先给 DSH 配好你有权使用的模型服务，录屏前关闭配置窗口。若当前 Web 配置已经加载插件，按 [README 的升级说明](../README.md#从旧版升级) 更新原条目，跳过下面的命令行补丁。
 
-在源码根目录执行下面的命令。每次切换节点后重新生成补丁，补丁里会记录该节点 `src/host.js` 的绝对路径。
+从源码运行时，先在仓库根目录执行 `npm ci`。如需验证安装包，在该目录运行 `npm pack`，将生成的 `.tgz` 解压到独立目录，再进入解出的 `package` 目录，按该版本的 README 安装依赖。当前版本的安装包为 `whaledock-1.0.0.tgz`，解包后执行 `npm ci --omit=dev`。
+
+在源码或解包目录执行下面的命令。每次切换节点后重新生成补丁。补丁从该节点的 `package.json` 读取插件标识，指向同一目录下的 `src/host.js`。
 
 ```powershell
-$whaleHost = (Resolve-Path -LiteralPath 'src/host.js').Path.Replace('\', '/')
-$whaleName = ConvertTo-Json -InputObject $whaleHost -Compress
-$whaleStage = 'yellow-envelope'
-$whalePatch = Join-Path ([System.IO.Path]::GetTempPath()) "whale-day15-$whaleStage.patch.yml"
-@('- insert:', '    - id: whale-express', "      name: $whaleName") |
-    Set-Content -LiteralPath $whalePatch -Encoding utf8NoBOM
+$whaleDockId = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).name
+$whaleDockHost = (Resolve-Path -LiteralPath 'src/host.js').Path.Replace('\', '/')
+$whaleDockName = ConvertTo-Json -InputObject $whaleDockHost -Compress
+$whaleDockPatch = Join-Path ([System.IO.Path]::GetTempPath()) 'whaledock-day15.patch.yml'
+@('- insert:', "    - id: $whaleDockId", "      name: $whaleDockName") |
+    Set-Content -LiteralPath $whaleDockPatch -Encoding utf8NoBOM
 ```
 
-各节点的 README 都有开发检查，可运行 `npm ci`、`npm run typecheck` 和 `npm pack --dry-run`。要验证实际打包内容，在节点源码根目录运行 `npm pack`，把生成的 `whale-express-0.1.0.tgz` 解压到独立目录。进入解出的 `package` 目录再运行上面的补丁命令。切换节点时把 `$whaleStage` 改成对应的阶段名，以便每份补丁都指向自己的 `src/host.js`。插件运行时使用 DSH 提供的 React。
-
-新建一个公开演示目录，里面只放下面的 `sample.md`。启动 DSH 并打开终端打印的本地地址。在空白会话的工作区菜单中选择或添加这个目录，确认它是当前会话的工作区。DSH 的「Default workspace」可能指向宿主另外创建的目录。已安装 DSH 的读者也可直接运行 `dsh --profile web --patch $whalePatch`。
+新建一个公开演示目录，里面只放下面的 `sample.md`。启动 DSH 并打开终端打印的本地地址。在空白会话的工作区菜单中选择或添加这个目录，确认它是当前会话的工作区。DSH 的「Default workspace」可能指向宿主另外创建的目录。已安装 DSH 的读者也可直接运行 `dsh --profile web --patch $whaleDockPatch`。
 
 ```markdown
 # 社区种子交换日
@@ -38,12 +40,12 @@ $whalePatch = Join-Path ([System.IO.Path]::GetTempPath()) "whale-day15-$whaleSta
 ```
 
 ```powershell
-npm exec --yes --package='@deepseek-ai/dsh@0.3.0-rc.5' -- dsh --profile web --patch $whalePatch
+npm exec --yes --package='@deepseek-ai/dsh@0.3.0-rc.5' -- dsh --profile web --patch $whaleDockPatch
 ```
 
 ## 从原生输入到打开黄信封
 
-1. 新建空白会话。用原生输入框发送下面的只读任务，观察小鲸状态行从本地提交更新为「DSH 已接收」。需要核对首发模型回音和首段正文时，展开「本次计时」。
+1. 新建空白会话。用原生输入框发送下面的只读任务，观察 WhaleDock 状态行从本地提交更新为「DSH 已接收」。需要核对首发模型回音和首段正文时，展开「本次计时」。
 2. 等 DSH 显示已开始执行 PowerShell 工具，再在原生输入框输入「先别改，先给我看提纲」，按 **Ctrl+Enter** 让它进入本轮下一步。可以先把光标放在输入框里。运行中按 **Enter** 发送则进入普通下一轮队列。
 3. 展开「消息追踪与送达回执」，或点对应漂流瓶。在等待的信件里找到原文和「本轮下一步」，记下宿主受理入队。如果查看时邮戳已经盖好，则用队列目标、轮次和步骤定位「已送达插话」，再到高级证据核对原文。抄下真实轮次、步骤和等待时间。
 4. 在这封已送达的插话下点「黄信封」。先看三段默认回执，再主动打开「高级证据」，核对入队和实际写入的事件序号与时间，以及该步可见的插话片段。记录「该步随后」实际显示的第一个可见动作。如果界面还在等待该步动作，可等该步结束后重新核对。
@@ -56,11 +58,11 @@ npm exec --yes --package='@deepseek-ai/dsh@0.3.0-rc.5' -- dsh --profile web --pa
 
 ## 入口挂在输入框旁边
 
-小鲸以一个 Cordis 插件接入 DSH。`package.json` 的 `exports` 提供宿主和客户端模块，`dsh.client.inject` 声明 Web 客户端所需的组件。`cordis.patch.yml` 是按包名加载时的包级补丁。上面的本地补丁把装载入口换成当前工作树的 `src/host.js`。 [包声明](../package.json) · [包级补丁](../cordis.patch.yml)
+WhaleDock 以 Cordis 插件接入 DSH。`package.json` 的 `exports` 提供宿主和客户端模块，`dsh.client.inject` 声明 Web 客户端所需的组件。`cordis.patch.yml` 是按包名加载时的包级补丁。上面的本地补丁把装载入口换成当前工作树的 `src/host.js`。 [包声明](../package.json) · [包级补丁](../cordis.patch.yml)
 
-客户端 `apply(ctx)` 注册 `conversation.input.dock`，让 DSH 在其原生输入区渲染小鲸面板。`ctx.sessions.binding(sessionId)` 给面板提供当前会话绑定，`ctx.conversation.input.for(binding.ctx).state` 传入同一会话的原生输入状态。空白会话首次发送后，`observeReceipts` 继续依据原提交记录跟到正式会话。输入、快捷键、附件和停止都沿用宿主的原生入口。 [客户端注册与会话绑定](../src/client.js)
+客户端 `apply(ctx)` 向 `conversation.input.dock` 注册 WhaleDock 面板。`ctx.sessions.binding(sessionId)` 给面板提供当前会话绑定，`ctx.conversation.input.for(binding.ctx).state` 传入同一会话的原生输入状态。空白会话首次发送后，`observeReceipts` 继续依据原提交记录跟到正式会话。输入、快捷键、附件和停止都沿用宿主的原生入口。 [客户端注册与会话绑定](../src/client.js)
 
-`observeReceipts` 追踪本页原生提交和该次模型调用。`observeLetters` 订阅这一会话的收件箱投影、有序事件和连接状态。会话绑定释放时，面板取消订阅与在途读取。重新进入会话后，插件用持久记录和对齐到同一序列的队列投影核对尚待投递的原信，必要时保留当前会话先前已确认的回执。宿主 `src/host.js` 里的 `/whale-express` RPC 另行处理用户主动选择的队列操作，并检查所有者权限。日常首发和 Ctrl+Enter 仍由 DSH 原生输入发出。 [会话订阅](../src/client.js) · [队列 RPC](../src/host.js)
+`observeReceipts` 追踪本页原生提交和该次模型调用。`observeLetters` 订阅这一会话的收件箱投影、有序事件和连接状态。会话绑定释放时，面板取消订阅与在途读取。重新进入会话后，插件用持久记录和对齐到同一序列的队列投影核对尚待投递的原信，必要时保留当前会话先前已确认的回执。宿主 `src/host.js` 里的 `/whaledock` RPC 另行处理用户主动选择的队列操作，并检查所有者权限。日常首发和 Ctrl+Enter 仍由 DSH 原生输入发出。 [会话订阅](../src/client.js) · [队列 RPC](../src/host.js)
 
 ## 从事件给插话定位
 
@@ -116,7 +118,7 @@ git worktree add --detach ../day15-postmark day15-delivery-postmark
 # 也可以用表中的完整提交替换命令里的标签。
 ```
 
-各节点包版本均为 `whale-express@0.1.0`，教学标签用来区分源码内容。[父规格](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1) 的 V0.1 到 V1.0 表格列的是交付规划。可靠隔离与手动恢复、后台与子 Agent 的完整处理、海洋成长与收藏等需按各自工单判断交付与验证状态。
+这五个标签都早于 WhaleDock 更名，包版本均为 `0.1.0`，由教学标签区分源码内容。[实机录像](acceptance-issue-27.md)和[阶段实测记录](day15-evidence/stages.json)保留了当时的界面、包标识和校验值。[父规格](https://github.com/TheYoungestMvp/WhaleDock/issues/1) 的 V0.1 到 V1.0 表格列的是交付规划。可靠隔离与手动恢复、后台与子 Agent 的完整处理、海洋成长与收藏等需按各自工单判断交付与验证状态。
 
 ## 再开一个真实会话跟做
 

@@ -1,6 +1,6 @@
 # Issue #2 · 首次消息受理实机记录
 
-2026-12-26 在 Windows 上运行官方 npm 版 DSH Web `0.3.0-rc.5`、Node `24.23.0` 与小鲸快递 `0.1.0`，使用隔离的 DSH 配置和空工作区。通过 Chrome 操作 DSH 原生输入框和会话列表。模型适配器为 DeepSeek API，模型选择为 `DeepSeek-V4.1-Flash`，权限为工作区内修改。
+2026-12-26 在 Windows 上运行官方 npm 版 DSH Web `0.3.0-rc.5`、Node `24.23.0` 与 WhaleDock `0.1.0`，使用隔离的 DSH 配置和空工作区。通过 Chrome 操作 DSH 原生输入框和会话列表。模型适配器为 DeepSeek API，模型选择为 `DeepSeek-V4.1-Flash`，权限为工作区内修改。
 
 ## T01 · 首次发送
 

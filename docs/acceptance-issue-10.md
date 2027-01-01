@@ -1,6 +1,6 @@
 # 工单 #10 · 黄信封与上下文回执
 
-2026-12-27 在 Windows 11 26H2（构建 26300）、Node 24.23.0、Chrome 145.0.7632.160 上测试了官方 npm DSH Web 0.3.0-rc.5 和小鲸快递 0.1.0。通过 Web `--patch` 加载插件，使用独立临时 DSH 配置和空白工作区，采用宿主所有者会话、Standard 模式、工作区内修改权限。会话和提交指纹取 SHA-256 前 12 位，事件序号和时间取自测试会话的 DSH 持久日志。[工单 #10](https://github.com/TheYoungestMvp/DSH_Plugin/issues/10) · [父规格 T06](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+2026-12-27 在 Windows 11 26H2（构建 26300）、Node 24.23.0、Chrome 145.0.7632.160 上测试了官方 npm DSH Web 0.3.0-rc.5 和 WhaleDock 0.1.0。通过 Web `--patch` 加载插件，使用独立临时 DSH 配置和空白工作区，采用宿主所有者会话、Standard 模式、工作区内修改权限。会话和提交指纹取 SHA-256 前 12 位，事件序号和时间取自测试会话的 DSH 持久日志。[工单 #10](https://github.com/TheYoungestMvp/WhaleDock/issues/10) · [父规格 T06](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
 
 配置的 DeepSeek-V4.1-Flash 公网试跑在原生输入框发出消息后报告 `TRANSPORT`。会话 `9eed14b49bb8` 共尝试六次，结算序号为 16、19、22、25、28、31，未启动前台工具。可控复测让 DSH 官方 DeepSeek Messages 适配器连接本机协议端点，端点提供工具调用或正文。浏览器使用 DSH 原生输入框和快捷键，再到插件中查看回执。工具执行、收件箱、领取、步骤、写入及会话记录由真实 DSH 产生。
 

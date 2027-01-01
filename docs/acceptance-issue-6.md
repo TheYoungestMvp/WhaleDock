@@ -1,6 +1,6 @@
 # Issue #6 · T13 双主题与受理动作
 
-2026-12-27 使用官方 DSH Web `0.3.0-rc.5`、小鲸快递 `0.1.0`、Windows `10.0.26300`、Node `24.23.0` 和 Chrome `145.0.7632.160`。在独立 DSH 配置和空工作区中，通过 `--patch` 加载插件源码。模型为 `deepseek-official / deepseek-v4.1-flash`，界面显示 `DeepSeek-V4.1-Flash`。
+2026-12-27 使用官方 DSH Web `0.3.0-rc.5`、WhaleDock `0.1.0`、Windows `10.0.26300`、Node `24.23.0` 和 Chrome `145.0.7632.160`。在独立 DSH 配置和空工作区中，通过 `--patch` 加载插件源码。模型为 `deepseek-official / deepseek-v4.1-flash`，界面显示 `DeepSeek-V4.1-Flash`。
 
 ## 操作与结果
 
@@ -23,4 +23,4 @@
 
 指纹为会话记录相对路径与提交 `rpcId` 的 SHA-256 前 12 位。入队取自 `agent/inbox/spliced`，写入取自同一提交的 `user/message`。动作进度和焦点读取自同一次真实请求所在的浏览器页面。
 
-待验证范围包括其他 DSH 版本、桌面端，以及首发提交失败时的视觉反馈。完整 T13 的跨窗口、跨会话、海面拖拽、手动收起和隐藏后恢复属于父规格后续阶段。 [Issue #6](https://github.com/TheYoungestMvp/DSH_Plugin/issues/6) · [验收矩阵](https://github.com/TheYoungestMvp/DSH_Plugin/issues/1)
+待验证范围包括其他 DSH 版本、桌面端，以及首发提交失败时的视觉反馈。完整 T13 的跨窗口、跨会话、海面拖拽、手动收起和隐藏后恢复属于父规格后续阶段。 [Issue #6](https://github.com/TheYoungestMvp/WhaleDock/issues/6) · [验收矩阵](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
