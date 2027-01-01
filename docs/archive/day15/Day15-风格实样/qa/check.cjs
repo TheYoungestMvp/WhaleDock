@@ -129,8 +129,8 @@ async function checkPreview(html) {
 function main() {
   const chrome = [
     process.env.CHROME_PATH,
-    'C:/Program Files/Google/Chrome/Application/chrome.exe',
-    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+    process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe'),
   ].find(file => file && fs.existsSync(file));
   if (!chrome) throw Error('Set CHROME_PATH to an installed Chromium executable.');
   const qa = fs.realpathSync(__dirname);

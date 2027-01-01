@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.23.0
+          cache: npm
+          cache-dependency-path: npm-shrinkwrap.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Install the tarball outside the checkout
+        shell: pwsh
+        run: |
+          $dest = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'whaledock')
+          $tarball = npm pack --silent --pack-destination $dest.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location $dest
+          tar -xzf $tarball
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location package
+          npm ci --omit=dev
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/patch.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --input-type=module -e "import 'whaledock'; import { accessSync } from 'node:fs'; accessSync(new URL(import.meta.resolve('whaledock/client'))); accessSync('cordis.patch.yml'); accessSync('.whaledock.local.yml')"

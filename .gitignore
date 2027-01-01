@@ -1,2 +1,11 @@
 node_modules/
 whaledock-*.tgz
+.whaledock.local.yml
+.local-review/
+.dsh/
+.env
+.env.*
+!.env.example
+npm-debug.log*
+.DS_Store
+Thumbs.db
