@@ -1,4 +1,4 @@
-                                                    # Day 15｜我说了「先别改」，AI 什么时候收到？
+# Day 15｜我说了「先别改」，AI 什么时候收到？
 
 **DeepSeek Harness 深度拆解 · Plugin Development · WhaleDock**　｜　调研日期 2026 年 12 月 24 日
 
@@ -25,7 +25,7 @@
 | **两版拼一稿** | 写作者提出[保留两版并组合](https://community.openai.com/t/proposal-to-improve-the-chatgpt-interface-the-ability-to-save-switch-between-and-combine-alternative-responses/1409618)和[选取回复手动重排](https://community.openai.com/t/allow-users-to-save-selected-responses-from-different-chats-into-a-project-and-manually-reorder-them/1393292)。DSH 有[多轮局部批注的相关诉求](https://github.com/deepseek-ai/deepseek-harness/discussions/9369) | 从同一对话里任意选两稿，点选第一稿开头、第二稿正文，拼成可复制的第三稿。只用原文 | 最适合作者用自己的小红书改稿过程演示。外部需求更明确，DSH 直接证据偏少 |
 | **文件链接体检** | 12 月的一周内，同一类 Windows 路径问题出现 6 个主题帖，含回帖可辨认出 10 个报告或复现账号 | 批量检查历史回复指向的本地文件，区分文件可达、可修正、找不到、无法核验 | 近期同一故障最集中。已有精准修复插件，受平台和版本限制，不建议用它做首期插件教学 |
 
-**为什么不按帖子数直接选。** 用户请求官方内置某功能，可能只是第三方插件不好找。比如 [#15728](https://github.com/deepseek-ai/deepseek-harness/discussions/15728) 和 [#14757](https://github.com/deepseek-ai/deepseek-harness/discussions/14757) 都要求会话删除或回收站。[dsh-session-trash](https://github.com/zhaoqianguo/dsh-session-trash) 和 [dsh-delete-session](https://github.com/DDDMUC/dsh-delete-session) 已经覆盖。类似地，[重复调用](https://github.com/deepseek-ai/deepseek-harness/discussions/10700)已有 [dsh-loop-guard](https://github.com/MrWeiCodes/dsh-loop-guard)，[插件冲突](https://github.com/deepseek-ai/deepseek-harness/discussions/7006)已有[冲突预检](https://github.com/ChrisGanbare/dsh-plugin-conflict-guardian)。这些题更适合做现成插件横评。
+**为什么不按帖子数直接选。** 用户请求官方内置某功能，可能只是第三方插件不好找。比如 讨论 `#15728`（原链接返回 404） 和 [#14757](https://github.com/deepseek-ai/deepseek-harness/discussions/14757) 都要求会话删除或回收站。[dsh-session-trash](https://github.com/zhaoqianguo/dsh-session-trash) 和 [dsh-delete-session](https://github.com/DDDMUC/dsh-delete-session) 已经覆盖。类似地，[重复调用](https://github.com/deepseek-ai/deepseek-harness/discussions/10700)已有 [dsh-loop-guard](https://github.com/MrWeiCodes/dsh-loop-guard)，[插件冲突](https://github.com/deepseek-ai/deepseek-harness/discussions/7006)已有[冲突预检](https://github.com/ChrisGanbare/dsh-plugin-conflict-guardian)。这些题更适合做现成插件横评。
 
 ## 03　插话究竟有多痛
 
@@ -78,7 +78,7 @@
 
 ## 06　研究范围与下一步
 
-- 需求端抽看了 [DSH 官方讨论区近一个月热榜](https://github.com/deepseek-ai/deepseek-harness/discussions?discussions_q=sort%3Atop+created%3A%3E%3D2026-11-24)、[Ideas 热榜](https://github.com/deepseek-ai/deepseek-harness/discussions?discussions_q=category%3AIdeas+sort%3Atop)与最新建议的首屏，再按方向核对原帖。未进行全量发帖频次统计。供给端使用 [MyDSH](https://mydsh.dev/plugins) 的 48,355 条目录记录和 [DSH Plugin Hub](https://dshpluginhub.dev/en/api) 的 1,820 条记录，按仓库名比较，后者有 1,818 个已在前者中。两处收录高度重合。
+- 需求端抽看了 [DSH 官方讨论区近一个月热榜](https://github.com/deepseek-ai/deepseek-harness/discussions?discussions_q=sort%3Atop+created%3A%3E%3D2026-11-24)、[Ideas 热榜](https://github.com/deepseek-ai/deepseek-harness/discussions/categories/ideas?discussions_q=category%3AIdeas+sort%3Atop)与最新建议的首屏，再按方向核对原帖。未进行全量发帖频次统计。供给端使用 [MyDSH](https://mydsh.dev/plugins) 的 48,355 条目录记录和 [DSH Plugin Hub](https://dshpluginhub.dev/en/api) 的 1,820 条记录，按仓库名比较，后者有 1,818 个已在前者中。两处收录高度重合。
 - 以名称和简介做初筛，再阅读相近项目文档。[查重记录](Day15-查重记录.md)保留了 7 组关键词、命中数和主候选链接。社区目录标签、星数和命中数均不能替代使用人数。没有小红书后台数据、私有插件数据、完整安装量或访谈样本。
 - 技术说明以 [0.3.0-rc.5](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5) 为基准，兼看 [0.4.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-alpha.1)。本次交付为选题调研、发布脚本和交互原型。原型为模拟事件，未接入真实 DSH。
 - 发布前让 5 位经常跑长任务的读者分别看“只有气泡”和“显示回放”两版，交替展示顺序。问他们上一句是否已经进入步骤、下一步会怎么做，再问最近一次实际遇到的情景。若多数人只想立刻打断，优先写现成打断插件横评。若他们能少发一次重复消息，并愿意在下一次真实任务中继续用，再投入完整插件开发。

@@ -83,7 +83,7 @@ broken[- ]link|修复.{0,8}(文件路径|文件链接|盘符)|路径修复|文�
 | [ExboCooope/dsh-steering-interrupt](https://github.com/ExboCooope/dsh-steering-interrupt) | valid | — |
 | [FlowerSea111222/dsh-send-mode-toggle](https://github.com/FlowerSea111222/dsh-send-mode-toggle) | valid | — |
 | [FrankZhangIronly/dsh-composer-enter](https://github.com/FrankZhangIronly/dsh-composer-enter) | valid | — |
-| [Gaudi-XIX/dsbot-session-create](https://github.com/Gaudi-XIX/dsbot-session-create) | valid | — |
+| [Gaudi-XIX/dsbot-session-create](https://github.com/Gaudi-XIX/dsh-worksession-create) | valid | — |
 | [gcwarmman/dsh-sidebar-narrator](https://github.com/gcwarmman/dsh-sidebar-narrator) | valid | — |
 | [ggfgfgf-on/dsh-voice-dialog](https://github.com/ggfgfgf-on/dsh-voice-dialog) | valid | — |
 | [hffek/dsh-steer-note](https://github.com/hffek/dsh-steer-note) | valid | — |
@@ -113,13 +113,13 @@ broken[- ]link|修复.{0,8}(文件路径|文件链接|盘符)|路径修复|文�
 | [mixyoung/fundev](https://github.com/mixyoung/fundev) | invalid | — |
 | [MJorgin/dsh-deskmate](https://github.com/MJorgin/dsh-deskmate) | valid | — |
 | [moazzamak/dsh-knowledge-dag](https://github.com/moazzamak/dsh-knowledge-dag) | valid | — |
-| [momo-gen/dsh-canvas](https://github.com/momo-gen/dsh-canvas) | invalid | — |
+| `momo-gen/dsh-canvas`（原链接返回 404） | invalid | — |
 | [Momojie-S/dsh-subagent-steer](https://github.com/Momojie-S/dsh-subagent-steer) | valid | — |
 | [monta-6969/dsh-native-pack](https://github.com/monta-6969/dsh-native-pack) | valid | — |
 | [new-Beginner/dsh-thought-fold](https://github.com/new-Beginner/dsh-thought-fold) | valid | — |
 | [nilesh32236/dsh-squad](https://github.com/nilesh32236/dsh-squad) | valid | — |
 | [OrderG-X/dsh-mobile](https://github.com/OrderG-X/dsh-mobile) | valid | — |
-| [oscarka/deepseekharness-remotecontrol](https://github.com/oscarka/deepseekharness-remotecontrol) | valid | — |
+| [oscarka/deepseekharness-remotecontrol](https://github.com/oscarka/pocketagents) | valid | — |
 | [oscarzhangkai2023/dsh-side-chat](https://github.com/oscarzhangkai2023/dsh-side-chat) | valid | — |
 | [radres/dsh-plugin-call-me](https://github.com/radres/dsh-plugin-call-me) | valid | 是 |
 | [sagetta1/dsh-verdict-guard](https://github.com/sagetta1/dsh-verdict-guard) | valid | — |
@@ -132,7 +132,7 @@ broken[- ]link|修复.{0,8}(文件路径|文件链接|盘符)|路径修复|文�
 | [Stella-Mira/mira_device](https://github.com/Stella-Mira/mira_device) | valid | — |
 | [su-jiner/dsh-yuyuan-m](https://github.com/su-jiner/dsh-yuyuan-m) | valid | — |
 | [tdsjff0513/guiding-thought](https://github.com/tdsjff0513/guiding-thought) | valid | — |
-| [wht567/dsh-user-steer](https://github.com/wht567/dsh-user-steer) | valid | — |
+| `wht567/dsh-user-steer`（原链接返回 404） | valid | — |
 | [William123666/dsh-reasoning-cn](https://github.com/William123666/dsh-reasoning-cn) | valid | — |
 | [wonderandyou/dsh-steer-priority](https://github.com/wonderandyou/dsh-steer-priority) | valid | — |
 | [Wuxie233/dsh-plugin-busy-enter-steer](https://github.com/Wuxie233/dsh-plugin-busy-enter-steer) | invalid | — |
@@ -165,7 +165,7 @@ broken[- ]link|修复.{0,8}(文件路径|文件链接|盘符)|路径修复|文�
 | [dengsixue-stack/dsh-file-context-menu](https://github.com/dengsixue-stack/dsh-file-context-menu) | valid | — |
 | [dingchenhui0618-arch/dsh-mini-program-map](https://github.com/dingchenhui0618-arch/dsh-mini-program-map) | valid | — |
 | [DrizzleGig/dsh-novel-free](https://github.com/DrizzleGig/dsh-novel-free) | valid | — |
-| [fengs2021/dsh-file-bridge](https://github.com/fengs2021/dsh-file-bridge) | valid | — |
+| `fengs2021/dsh-file-bridge`（原链接返回 404） | valid | — |
 | [finalrgy/dsh-skip-preview](https://github.com/finalrgy/dsh-skip-preview) | valid | — |
 | [FrogFlaying/dsh-desktop-organizer](https://github.com/FrogFlaying/dsh-desktop-organizer) | valid | — |
 | [h1-count/dsh-file-links](https://github.com/h1-count/dsh-file-links) | valid | — |

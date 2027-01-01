@@ -2,7 +2,7 @@
 
 2026-12-29 在两个独立的真实 DSH Web 会话，分别从原生输入提交「先别改，先给我看提纲」，等宿主实际写入后打开黄信封。两个会话均记录了入队、写入和收讫后可见的动作。另用五个源码阶段包各做一次原生首发，并在黄信封版本核对卸载与重装。
 
-[Day15 教程](day15-whaledock.md) · [完整实录](day15-evidence/day15-yellow-envelope.webm) · [脱敏会话记录](day15-evidence/sessions.json) · [工单 #27](https://github.com/TheYoungestMvp/WhaleDock/issues/27)
+[Day15 教程](../day15-whaledock.md) · [完整实录](../day15-evidence/day15-yellow-envelope.webm) · [脱敏会话记录](../day15-evidence/sessions.json) · [工单 #27](https://github.com/TheYoungestMvp/WhaleDock/issues/27)
 
 ## 环境与取证
 
@@ -41,7 +41,7 @@
 
 ## 会话 B · 独立跟做
 
-另开全新的隔离会话，从空白原生输入重复教程操作。该会话有独立的入队与写入记录。打开黄信封，用本会话的轮步和事件定位同一条插话。模型第一次请求第 2 步时出现重试，之后返回了提纲。邮戳和写入记录各只有一次。 [第二会话录像](day15-evidence/day15-reproduction.webm)
+另开全新的隔离会话，从空白原生输入重复教程操作。该会话有独立的入队与写入记录。打开黄信封，用本会话的轮步和事件定位同一条插话。模型第一次请求第 2 步时出现重试，之后返回了提纲。邮戳和写入记录各只有一次。 [第二会话录像](../day15-evidence/day15-reproduction.webm)
 
 录像约 00:10 为插话受理，00:31 为打开黄信封，01:07 为该步出现推理记录。
 
@@ -74,7 +74,7 @@
 | `day15-urgent-delivery` | `fab7a8e48291` | #3 / `14:54:42.465` | #8 / `14:54:42.584` | #17 |
 | `day15-yellow-envelope` | `bc080f63bbba` | #3 / `14:52:59.026` | #8 / `14:52:59.115` | #17 |
 
-[阶段包与脱敏记录](day15-evidence/stages.json)
+[阶段包与脱敏记录](../day15-evidence/stages.json)
 
 ## 安装、卸载、重装
 
@@ -86,7 +86,7 @@
 | 卸载 | `7a8ae4dc32ff` | 0 | 0 | #8 / 1 条 |
 | 重装 | `6a85e0be47b4` | 1 | 1 | #8 / 1 条 |
 
-[安装生命周期脱敏记录](day15-evidence/lifecycle.json)
+[安装生命周期脱敏记录](../day15-evidence/lifecycle.json)
 
 ## 未验证项
 

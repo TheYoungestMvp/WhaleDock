@@ -2,7 +2,7 @@
   "name": "whaledock",
   "version": "1.0.0",
   "private": true,
-  "description": "WhaleDock · DeepSeek Harness 消息回执、请求计时与待发追踪",
+  "description": "Delivery receipts, request timing and queue controls for DeepSeek Harness Web.",
   "type": "module",
   "exports": {
     ".": "./src/host.js",
@@ -31,39 +31,16 @@
   "files": [
     "npm-shrinkwrap.json",
     "cordis.patch.yml",
+    "scripts/patch.js",
     "src/client.js",
     "src/host.js",
-    "docs/acceptance-issue-2.md",
-    "docs/acceptance-issue-3.md",
-    "docs/acceptance-issue-4.md",
-    "docs/acceptance-issue-5.md",
-    "docs/acceptance-issue-6.md",
-    "docs/acceptance-issue-7.md",
-    "docs/acceptance-issue-8.md",
-    "docs/acceptance-issue-9.md",
-    "docs/acceptance-issue-11.md",
-    "docs/acceptance-issue-12.md",
-    "docs/acceptance-issue-13.md",
-    "docs/acceptance-issue-14.md",
-    "docs/acceptance-issue-20.md",
-    "docs/acceptance-issue-22.md",
-    "docs/acceptance-issue-19.md",
-    "docs/acceptance-issue-21.md",
-    "docs/acceptance-issue-26.md",
-    "docs/acceptance-issue-10.md",
-    "docs/acceptance-issue-27.md",
-    "docs/day15-whaledock.md",
-    "docs/day15-evidence/",
-    "docs/acceptance-issue-17.md",
-    "docs/acceptance-issue-18.md",
-    "docs/acceptance-issue-16.md",
-    "docs/acceptance-issue-23.md",
-    "docs/acceptance-issue-24.md",
-    "docs/acceptance-issue-25.md",
-    "src/urgent-staging.js"
+    "src/urgent-staging.js",
+    "README.zh-CN.md"
   ],
   "scripts": {
-    "typecheck": "tsc --project tsconfig.json"
+    "start": "node scripts/patch.js && npx --yes @deepseek-ai/dsh@0.3.0-rc.5 --profile web --patch .whaledock.local.yml",
+    "typecheck": "tsc --project tsconfig.json",
+    "test": "node --test"
   },
   "devDependencies": {
     "typescript": "5.9.3"
@@ -71,5 +48,6 @@
   "dependencies": {
     "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.5",
     "zod": "4.6.6"
-  }
+  },
+  "repository": "github:TheYoungestMvp/WhaleDock"
 }

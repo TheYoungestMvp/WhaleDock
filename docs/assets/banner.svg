@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 304" width="1200" height="304" role="img" aria-labelledby="title">
+  <title id="title">WhaleDock — See where your follow-up lands.</title>
+  <rect width="1200" height="304" rx="22" fill="#Eff5ff"/>
+  <g transform="translate(61 72) scale(1.03)"><g fill="#235CFA">
+    <path d="M28 52C12 51 4 40 5 24C18 23 28 28 33 37C33 24 41 14 55 12C58 28 51 41 39 48C42 55 47 60 54 62C58 41 73 30 92 30C113 30 127 45 127 64C127 84 108 99 81 99C51 99 32 82 28 52Z"/>
+    <path d="M75 21C72 12 75 6 82 3C86 11 83 17 75 21ZM84 23C87 15 94 13 100 16C97 22 91 25 84 23Z"/>
+    <path d="M55 70L69 80L93 55" stroke="#Eff5ff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <circle cx="109" cy="59" r="4.5" fill="#Eff5ff"/>
+  </g></g>
+  <g transform="translate(220 87) scale(.838)"><g fill="#0c2043" fill-rule="evenodd">
+    <path d="M0 4H18L31 56L46 4H61L75 56L89 4H106L83 81H67L53 32L39 81H23Z"/>
+    <path d="M112 0H128V31Q134 22 146 22Q168 22 168 46V81H152V49Q152 36 141 36Q128 36 128 50V81H112Z"/>
+    <path d="M177 40Q181 22 204 22Q230 22 230 45V81H215V74Q209 83 196 83Q175 83 175 65Q175 49 197 47L214 45Q214 35 204 35Q193 35 192 42ZM214 56L202 57Q191 58 191 64Q191 71 200 71Q214 71 214 57Z"/>
+    <path d="M241 0H257V81H241Z"/>
+    <path d="M324 57H281Q283 70 296 70Q305 70 309 63L323 67Q316 83 295 83C277 83 265 71 265 53C265 35 277 22 295 22Q325 22 324 57ZM281 46H308Q306 35 295 35Q284 35 281 46Z"/>
+    <path d="M334 4H364C390 4 406 19 406 42C406 66 390 81 364 81H334ZM351 19V66H363C379 66 388 57 388 42Q388 19 363 19Z"/>
+    <path d="M412 52.5a31 30.5 0 1 0 62 0a31 30.5 0 1 0-62 0M428 52.5a15 16.5 0 1 0 30 0a15 16.5 0 1 0-30 0"/>
+    <path d="M539 42L524 46Q521 36 510 36C491 36 491 69 510 69Q521 69 524 59L539 63Q533 83 510 83C469 83 469 22 510 22Q533 22 539 42Z"/>
+    <path d="M547 0H563V46L584 24H604L581 48L605 81H586L570 59L563 66V81H547Z"/>
+  </g></g>
+  <text x="222" y="218" fill="#395278" font-family="Arial, Helvetica, sans-serif" font-size="34" letter-spacing="-.6">See where your follow-up lands.</text>
+  <g transform="translate(832 45)"><g transform="rotate(10 104 104)">
+    <rect x="0" y="0" width="208" height="208" rx="5" fill="#235CFA"/>
+    <path d="M104 0H208V208H0V0Z" stroke="#Eff5ff" stroke-width="10" stroke-dasharray=".01 15.99" stroke-linecap="round" fill="none"/>
+    <rect x="14" y="14" width="180" height="180" rx="2" fill="none" stroke="#fff" stroke-opacity=".65" stroke-width="1.5"/>
+    <path d="M30 36H58M30 44H48M178 172H150M178 164H160" stroke="white" stroke-width="3" stroke-linecap="round"/>
+    <g transform="translate(42 63)">
+      <rect width="124" height="84" rx="10" fill="#fff"/>
+      <path d="M2 6L55 45Q62 50 69 45L122 6" stroke="#235CFA" fill="none" stroke-width="7" stroke-linejoin="round"/>
+    </g>
+  </g></g>
+  <g transform="translate(1029 187) rotate(-7)"><g fill="none" stroke="#143465">
+    <circle r="60" stroke-width="3.5"/>
+    <circle r="50" stroke-width="2"/>
+    <path d="M-23 0L-6 17L24 -16" stroke-linejoin="round" stroke-linecap="round" stroke-width="8"/>
+    <path d="M70 -36c52 0 64 -26 116 -26s64 26 116 26s64 -26 116 -26" stroke-width="3.5"/>
+    <path d="M70 -18c52 0 64 -26 116 -26s64 26 116 26s64 -26 116 -26" stroke-width="3.5"/>
+    <path d="M70 0c52 0 64 -26 116 -26s64 26 116 26s64 -26 116 -26" stroke-width="3.5"/>
+    <path d="M70 18c52 0 64 -26 116 -26s64 26 116 26s64 -26 116 -26" stroke-width="3.5"/>
+    <path d="M70 36c52 0 64 -26 116 -26s64 26 116 26s64 -26 116 -26" stroke-width="3.5"/>
+  </g></g>
+</svg>

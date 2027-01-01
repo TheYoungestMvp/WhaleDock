@@ -1,130 +1,67 @@
-# WhaleDock 1.0.0
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+  <img alt="WhaleDock — See where your follow-up lands." src="docs/assets/banner.svg" width="100%">
+</picture>
 
-WhaleDock 是 DeepSeek Harness（DSH）的消息追踪与队列管理插件。你在 Agent 工作到一半时补一句话，就能看到它排进了哪个队列、等了多久、最终写入哪一轮的哪一步。也可以在这里查看模型请求计时，整理待发消息或发起紧急投递。
+**WhaleDock** adds delivery receipts to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web. When you send a follow-up mid-task, see which queue took it, how long it waited and the exact turn and step that received it.
 
-名字里的 Dock 来自 DSH 原生输入区的插槽 `conversation.input.dock`。WhaleDock 把工具栏挂在这里。点左侧的小鲸，就能展开海洋，查看每只漂流瓶对应的消息。
+[![WhaleDock 1.0.0](https://img.shields.io/badge/WhaleDock-1.0.0-235CFA)](CHANGELOG.md) [![DSH Web 0.3.0-rc.5](https://img.shields.io/badge/DSH_Web-0.3.0--rc.5-235CFA)](package.json)
 
-[Day15 · 从输入框到送达回执](docs/day15-whaledock.md) · [项目规格](https://github.com/TheYoungestMvp/WhaleDock/issues/1)
+[简体中文](README.zh-CN.md) · [Quick start](#quick-start) · [Guide](docs/guide.md) · [Contribute](CONTRIBUTING.md)
 
-## 在 DSH Web 中加载
+## Did it reach this turn?
 
-实现以 DSH **0.3.0-rc.5** 的 Web 插件接口为目标。用 `dsh --version` 核对宿主版本，实机结果以验收记录为准。
+You ask the agent to rewrite a paragraph. Halfway through, you add **“Hold off on edits. Show me the outline first.”** A bottle appears above the composer. DSH has accepted the message for the next step.
 
-从源码运行时，在仓库根目录执行 `npm ci`。使用安装包时，解压 `npm pack` 生成的 `whaledock-1.0.0.tgz`，在解出的 `package` 目录执行 `npm ci --omit=dev`。插件使用 DSH 自带的 React。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ocean-dark.png">
+  <img alt="WhaleDock above the composer, with one bottle waiting for the next step and one pending receipt" src="docs/assets/ocean.png" width="100%">
+</picture>
 
-### 从旧版升级
+The postmark reads **turn 1, step 2**. Open the yellow envelope and you can trace the message from step 1 to step 2, where the agent replied. The receipt tells you when it arrived. The reply tells you whether the agent followed it.
 
-每个 Web 配置只加载一份 WhaleDock。以前通过 `--patch` 启动时，用下方的新补丁替换原参数。如果已在 Web 配置的 `cordis.patch.yml` 中登记插件，备份配置后就地更新对应条目，将 `id` 设为 `whaledock`，`name` 指向新目录中 `src/host.js` 的绝对路径，直接运行 `dsh --profile web`。
+<details>
+<summary>Open the delivery receipt from this run</summary>
 
-重启时沿用原 DSH 配置、浏览器配置和站点地址（协议、主机名与端口）。在原标签页刷新，继续使用原有草稿、成长进度、图鉴和极简模式偏好。WhaleDock 也能导入改名前导出的成长存档。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/receipt-dark.png">
+  <img alt="The follow-up was queued in step 1, written in step 2, then followed by visible text" src="docs/assets/receipt.png" width="100%">
+</picture>
 
-### 用命令行补丁加载
+</details>
 
-在上述源码或解包目录运行以下 PowerShell 7 命令。
+*DSH Web with a local test model. WhaleDock’s controls are in Chinese.*
 
-```powershell
-$whaleDockHost = (Resolve-Path -LiteralPath 'src/host.js').Path.Replace('\', '/')
-$whaleDockName = ConvertTo-Json -InputObject $whaleDockHost -Compress
-$whaleDockPatch = Join-Path ([System.IO.Path]::GetTempPath()) 'whaledock-1.0.0.patch.yml'
-@('- insert:', '    - id: whaledock', "      name: $whaleDockName") |
-    Set-Content -LiteralPath $whaleDockPatch -Encoding utf8NoBOM
+## Quick start
 
-# 切换到想在 DSH 中打开的工作区后，再启动。
-dsh --profile web --patch $whaleDockPatch
-```
-
-## 使用 WhaleDock
-
-按 DSH 打印的本地地址打开原生界面。新建空白会话，从原生输入框发送一条普通消息。输入框进入原生发送阶段时显示「正在提交」。DSH 提供这条提交的受理回显后，同一状态行显示「DSH 已接收」。若原生输入框结束提交时仍无受理证据，状态行提示核对会话记录。
-
-输入框上方的 WhaleDock 工具栏左侧显示最新进度。点小鲸展开海洋，右侧的「计时」「回执」「紧急投递」切换到对应面板。再次点击当前入口可收起面板，返回当时的海洋状态。窄窗里文字会收成图标，悬停可查看名称。用 Tab 定位按钮，按 Enter 或空格操作。焦点在插件内时，Esc 可收起面板并返回入口。
-
-最右侧的调节图标打开「WhaleDock 偏好」，可以切换极简模式、临时休眠，或打开「成长与换装」和「生物图鉴」。
-
-小鲸随 DSH 外观在浅色和深色之间切换。海洋展开时，提交会让小鲸前探，收到 DSH 受理证据后点头。首发等待从本页观察到受理时计时，切换主题时计时和动作继续。系统减少动态效果时，小鲸静态显示，文字回执仍可读。
-
-展开「本次计时」查看 DSH 受理、模型调用启动、首个有效回音和首段正文。回音与正文耗时从宿主首次确认入队起算。调用启动使用当前页面观测到的时间，从原生提交起算。工具增量和有内容的推理可确认服务回音，正文时间等到首个非空正文。每次重试有独立的调用记录。宿主事件或起点缺失时，对应时间显示为不可确认。
-
-模型调用失败时，回执显示该次尝试最后已确认的阶段。展开「本次计时」查看各次尝试的结果及相应提示。错误类型来自宿主提供的错误码或 HTTP 状态。普通超时显示「原因未确认」。
-
-「本次计时」跟随当前浏览器里的最近一次本地提交。每条请求计时观察该消息首次写入的执行步骤。
-
-点击「回执」打开「消息追踪与送达回执」。按钮旁的数字表示需要处理或核实的消息数。选择「待处理」只看这些消息，选择「全部」还可查看历史回执。排队消息按宿主队列顺序显示，历史回执按批次从近到远排列，每次显示 30 组。相同文字的不同提交各有一条记录。长消息可以就地展开。
-
-已进入 DSH 队列的消息各有一只漂流瓶。点瓶子可查看对应信件及当前回执。小鲸随宿主记录取信、送达或退回，同一步写入的多封信可以一起送达。开启减少动态效果时，瓶子和回执仍可操作。
-
-列表按会话恢复。实际写入后，每条消息有一枚标明轮次和步骤的邮戳。同一会话、同一轮、同一步写入的多封信显示在同批回执中，每封信单独显示从首次确认入队到实际写入的耗时。等待期间显示距本页首次观察的约数。历史缺少入队时间时显示「等待时间未知」。
-
-领取后退回的消息回到宿主确认的队列，带有「曾退回队列」标记。收到明确撤回记录时显示「已从队列撤回」。连接恢复后，列表先核对宿主的队列与会话记录，仅从队列消失的消息显示「当前状态待核实」并保留最后确认状态。已有的送达回执按消息标识恢复，每条只显示一枚邮戳。核对过程只读取宿主记录，重新发送由用户使用原生输入框发起。
-
-点击小鲸会触发随空闲、等待和投递变化的动作。任务运行期间也可以戳气泡。互动只在当前页面播放，实际送达和错误会立即接管动作。开启减少动态效果时，互动以文字反馈。两个按钮均可用 Tab 定位，再按 Enter 或空格操作。
-
-点击海面左下角的贝壳即可拾取，每天可拾取一枚，获得 1 点成长值。点开「成长与换装」可查看成长值、送达数、贝壳和成就。首次送达与首次送达本轮后续步骤各有 1 点成就奖励。每天前两封实际写入执行步骤的信各有 1 点送达奖励。重试或重新打开同一封信时，成长记录沿用 DSH 的投递标识。
-
-成长值达到 2 点解锁贝壳徽章，达到 4 点解锁海星发夹。装饰可以随时摘下或更换，无需消耗成长值。成长和穿戴保存在浏览器 IndexedDB，同一浏览器配置和同一 DSH 站点地址下的会话共享。重启后使用相同的协议、主机名和端口即可恢复。清除站点数据会移除拾贝和穿戴记录。此后打开原有会话，DSH 仍可核实的送达记录会重新计入成长。
-
-任务等待期间，点击海面任意位置可投喂，鱼群会向饵料游近、聚集并散开。用 Tab 聚焦「投喂鱼群」，再按 Enter 或空格可在海面中央投喂。海面跟随 DSH 配色。开启系统的减少动态效果后，海面静止，仍会显示投喂位置。
-
-从原生输入框提交消息，任务开始、鱼群出现时就能发现海蓝鱼。从「WhaleDock 偏好」打开「生物图鉴」可查看它的首次发现日期、发现次数和稀有度。切换 DSH 浅色与深色主题可查看两种形态，点击「逗逗它」可让它游近再游回。任务结束后也能打开图鉴。
-
-每个会话的同一轮任务只计一次发现。收藏保存在当前浏览器的 IndexedDB 中，同一浏览器配置和同一 DSH 站点地址下的会话共享进度。重启后请使用相同的协议、主机名和端口。清除该站点的数据会清空收藏。
-
-## 本地成长存档
-
-在「成长与换装」中点击「导出成长存档」，浏览器会下载以 `whaledock-` 开头、带格式版本的 JSON 文件。文件包含物种标识、首次发现日期和发现次数，以及成长值、成就、装饰、解锁和奖励去重记录。去重字段使用固定长度的指纹。文件仅包含小鲸的本地进度，消息、附件、草稿、暂存指令、工作区路径和凭据均不在存档中。
-
-在另一个本地 DSH 配置打开真实会话，点击「导入成长存档」并选择文件。核对预览中的成长、装饰和物种，再点击「确认覆盖」或「取消覆盖」。确认后，同一浏览器配置、同一 DSH 站点地址下的会话共享恢复的进度。取消或校验失败会保留现有进度。
-
-每次成功覆盖会在本机保留最近一次覆盖前的备份，从「下载覆盖前备份」取出同格式的文件。导入与本机进度一致的存档会保留现有进度和备份。当前进度的备份超过 32 MB 时，导入会停止并保留现有进度和备份。旧版成长和图鉴会在同一站点自动迁移，更新插件后请重新加载打开的 DSH 页面。图鉴有 10 种生物。无法识别的物种或存档版本会在校验时提示。导入和导出通过本机地址或 HTTPS 使用，文件上限为 32 MB。
-
-[Issue #26 成长存档 T17 实机验收](docs/acceptance-issue-26.md)
-
-从已送达的本轮插话打开「黄信封」，查看「发出时」「送达时」和「该步随后」。发出时以 DSH 可核对的入队位置为准。回执分别列出相关工具调用的开始、结果和可确认的效果。送达步骤没有后续可见动作时，回执会明确说明。
-
-在 DSH 授权读取当前会话时，用户可以展开「高级证据」，查看同批消息、事件时刻、工具记录及宿主实际写入的用户消息片段。回执会标明缺失和截断。
-
-## 整理待发消息
-
-宿主允许时，可以在「消息追踪与送达回执」编辑或撤回纯文本，或将消息在同一队列内上移、下移。重排保留消息标识和随附内容。含附件或其他非文本内容的原条仍在列表中独立展示。
-
-编辑时可以核对原文、最新状态和当前草稿。消息被改动、领取或无法核实时，保存会暂停。如果最新原条仍可编辑，可以核对后选「以最新原条继续」，再决定是否保存。草稿按会话保存在当前浏览器标签页，刷新、切换会话或重新连接后可继续核对。
-
-要合并多条纯文本，勾选每封信的「选入整理」，然后点「整理所选消息」。在队列原有顺序下核对原文，修改草稿，再点「确认合并」。当同一队列中连续的原信均通过宿主核对时，整理稿占用第一封的位置。含附件的消息单独保留。
-
-原信被领取或改动时，整理面板保留草稿并逐条显示最新状态。选「以当前队列重新核对」后，可以依据仍在等待的原信调整草稿，再单独确认。跨队列或所选消息不连续时，可以逐条处理待发消息。合并回执丢失时，刷新后仍保留原稿和待核实状态。点击「向 DSH 核对原合并」后，若宿主确认未合并，才可逐条处理并复制草稿到原生输入框。若宿主确认合并已生效，整理稿留在原队列中。
-
-## 紧急投递
-
-在 DSH Web `0.3.0-rc.5` 的普通所有者会话中，前台运行且原生队列只含本人纯文本消息时，可以填写紧急稿、核对旧消息并选择「暂存旧信并请求停止」。插件分别显示旧信状态、前台停止和新信去向。两项都确认后，选择「确认单独发送紧急信」。重连时可按原提交重新核对。紧急信执行结束后，用「恢复此封旧信」逐条放回原队列。同一原队列按先入顺序恢复，恢复操作不会自行开始新一轮。出现领取竞争、队列变化或确认缺失时，查看各条状态并人工核对。
-
-展开「紧急投递」填写紧急稿。前台任务运行时，可以请求停止。界面分别显示 DSH 受理停止请求、该轮前台的结束结果和新信写入位置。点击「查看旧消息队列」核对各条旧信，可用 DSH 原生队列处理旧信。旧消息仍可能继续执行，留在队列中的旧信可能先于新信写入。前台结束后，核对当前队列并点「确认发送紧急信」才会提交新信。DSH 宿主在入队前校验用户确认的队列版本。若旧队列已变化，草稿会保留，更新后须重新核对并确认。
-
-停止超时后，可以继续等待、在原生会话中处理当前任务，或选择「转为普通排队」。阅读原任务可能继续运行的提示，再点「确认转为普通排队」。草稿和原提交标识保存在当前浏览器标签页。刷新或断线恢复后，插件按原标识核对 DSH 队列及会话历史。证据缺失时显示待核实，保留原稿并锁定再次发送。
-
-## 海洋面板
-
-等待期间海面可自动展开。用「展开海洋」和「收起海洋」手动控制，拖动顶部横条调整高度。「极简模式」和「临时休眠」均保留消息状态与操作。页面不可见时停止海面绘制。
-
-## 紧急投递与兼容范围
-
-此版本面向 Windows 上的 DSH Web 0.3.0-rc.5。具备所有者权限且宿主能确认队列状态时，可选「暂存旧信并请求停止」。前台停止与暂存状态均确认后，单独发送紧急稿。旧信由用户逐封恢复。当前暂存支持同一会话中可确认、仅含文本的待发旧信。包含附件或已被领取的条目应由用户在原队列人工核对。原生停止可能保留旧信。若宿主不可确认、条目无法暂存或旧信已变动，请按 Q45 A 保留草稿并人工核对。
-
-紧急面板可分开查看前台、后台任务和子 Agent。按当前 DSH 权限观察与停止指定任务。其他 DSH 版本、桌面版插件管理器及其他平台需另行验证。 [暂存与逐封恢复实机记录](docs/acceptance-issue-16.md)
-
-## 卸载与重装
-
-停止 DSH Web 进程。通过命令行加载时，移除 `--patch $whaleDockPatch` 参数。通过 Web 配置加载时，备份配置后只移除 `whaledock` 插件条目。用同一配置运行 `dsh --profile web`，原生输入和历史仍由 DSH 管理。重装时恢复原来的参数或配置条目即可。
-
-## 开发检查
+On **Windows**, use PowerShell, Git and Node.js **24.23.0** with npm. Already have the plugin in your Web profile? [Update that entry](docs/guide.md#upgrade-and-uninstall) to avoid loading it twice.
 
 ```powershell
-npm ci
-npm run typecheck
-npm pack --dry-run
+git clone https://github.com/TheYoungestMvp/WhaleDock.git
+Set-Location WhaleDock
+npm ci --omit=dev
+npm start
 ```
 
-工单验收在真实 DSH 会话中执行。[Issue #2 首次消息受理](docs/acceptance-issue-2.md) · [Issue #3 旧消息暂存能力](docs/acceptance-issue-3.md) · [Issue #4 模型回音与正文计时](docs/acceptance-issue-4.md) · [Issue #5 请求异常诊断与重试反馈](docs/acceptance-issue-5.md) · [Issue #6 双主题与受理动作](docs/acceptance-issue-6.md) · [Issue #7 多条待发送消息追踪](docs/acceptance-issue-7.md) · [Issue #8 送达邮戳与同批回执](docs/acceptance-issue-8.md) · [Issue #9 消息退回与断线恢复](docs/acceptance-issue-9.md) · [Issue #10 黄信封与上下文回执](docs/acceptance-issue-10.md) · [Issue #11 一鲸多瓶投递](docs/acceptance-issue-11.md) · [Issue #12 待发消息操作](docs/acceptance-issue-12.md) · [Issue #13 多封信手动整理与合并](docs/acceptance-issue-13.md) · [Issue #14 紧急投递与人工确认](docs/acceptance-issue-14.md)
+This starts DSH Web `0.3.0-rc.5` via npx with a local plugin patch. The first launch may download DSH. Open the local address printed in the terminal, choose a workspace and configure a model in DSH.
 
-[Issue #20 气泡与小鲸鱼互动](docs/acceptance-issue-20.md) · [Issue #22 贝壳、成就与个性化装饰](docs/acceptance-issue-22.md)
+1. In a new session, ask the agent to summarize a file you can share. Look for **DSH 已接收** (accepted).
+2. While the agent is working, type “Just give me the headings” and press **Ctrl+Enter**. By default, **Enter** queues a new turn instead.
+3. Open **回执** (receipts) or click the bottle. Once the message lands, open **黄信封** (yellow envelope) to inspect the step.
 
-[Issue #19 鱼群与投喂](docs/acceptance-issue-19.md) · [Issue #21 第一张生物图鉴与跨会话收藏](docs/acceptance-issue-21.md)
+[Install from a tarball or use your own DSH CLI](docs/guide.md#loading-options) · [Try a timed example in Chinese](docs/day15-whaledock.md)
+
+## While the agent works
+
+- **Check the wait.** Open **计时** to distinguish a model call, its first response and the first visible text, including retries.
+- **Tidy the queue.** Edit or withdraw pending text, reorder messages or combine adjacent text entries. If one changes, review the draft again before merging.
+- **Change course.** Owners can hold eligible text messages, request a stop, then confirm an urgent send and restore the originals individually. [Stopping alone can leave old messages queued.](docs/guide.md#changing-course-mid-task)
+- **Keep the ocean or fold it away.** Pick up a shell, feed the fish or use minimal mode. The receipts stay available either way.
+
+## Under the hood
+
+WhaleDock uses the native `conversation.input.dock` slot. It matches queue changes to session events by message ID. If a message disappears without a recorded outcome, its status stays unresolved until DSH provides more evidence.
+
+[Architecture and tests](CONTRIBUTING.md) · [Acceptance records (中文)](docs/acceptance/README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
+
+[WhaleDock](https://github.com/TheYoungestMvp/WhaleDock) is an independent plugin. This repository has no declared license.

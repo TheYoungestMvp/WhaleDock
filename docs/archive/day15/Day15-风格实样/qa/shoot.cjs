@@ -1,6 +1,11 @@
 const path=require('node:path'),fs=require('node:fs'),{spawnSync}=require('node:child_process'),{pathToFileURL}=require('node:url')
 const root=path.dirname(__dirname)
-const browser='C:/Program Files/Google/Chrome/Application/chrome.exe'
+const browser = [
+  process.env.CHROME_PATH,
+  process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+  process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe'),
+].find(file => file && fs.existsSync(file))
+if (!browser) throw Error('Set CHROME_PATH to an installed Chromium executable.')
 const page=(name,width,height,url)=>{
  const tmp=fs.mkdtempSync(path.join(__dirname,'shoot-profile-'))
  const [file,args]=url.split('?')
